@@ -252,6 +252,47 @@ class CupAssets {
   }
 }
 
+/// One pearl ready for the ray-traced cup.
+/// In-cup pearls stay in cup space. Scoop pearls stay in world space.
+class DrawnPearl {
+  const DrawnPearl({
+    required this.x,
+    required this.y,
+    required this.z,
+    required this.radius,
+    this.squash = 1,
+    this.inScoop = false,
+  });
+
+  final double x;
+  final double y;
+  final double z;
+  final double radius;
+  final double squash;
+  final bool inScoop;
+}
+
+/// Live cup contents for the sharp glass drawing.
+class CupShot {
+  const CupShot({
+    required this.pearls,
+    required this.scoopUniforms,
+    required this.scoopVisible,
+    required this.teaTop,
+    required this.swirlAngle,
+    required this.stripeSeed,
+    required this.ripples,
+  });
+
+  final List<DrawnPearl> pearls;
+  final List<double> scoopUniforms;
+  final bool scoopVisible;
+  final double teaTop;
+  final double swirlAngle;
+  final int stripeSeed;
+  final List<Ripple> ripples;
+}
+
 /// Wide boba straw leaning on the rim. Lifts out while the scoop pours pearls,
 /// then glides back down to rest on the pearl mound.
 class Straw {
@@ -273,9 +314,22 @@ class Straw {
 
   double _depth = _deepest(const []);
 
-  void restOn(List<Pearl> pearls) => _depth = _deepest(pearls);
+  void restOn(List<Pearl> pearls) => restOnDrawn([
+        for (final pearl in pearls)
+          if (pearl.spawned)
+            DrawnPearl(
+              x: pearl.x,
+              y: pearl.y,
+              z: pearl.z,
+              radius: pearl.radius,
+              squash: pearl.squash,
+              inScoop: pearl.inScoop,
+            ),
+      ]);
 
-  static double _deepest(List<Pearl> pearls) {
+  void restOnDrawn(List<DrawnPearl> pearls) => _depth = _deepest(pearls);
+
+  static double _deepest(List<DrawnPearl> pearls) {
     const step = 0.001;
     var depth = 0.0;
     while (depth < 0.2) {
@@ -286,7 +340,7 @@ class Straw {
       if (y + radius * 0.5 > CupGeom.floorY) break;
       if (math.sqrt(x * x + z * z) + radius > CupGeom.innerHalfAt(y)) break;
       final blocked = pearls.any((pearl) {
-        if (!pearl.spawned || pearl.inScoop) return false;
+        if (pearl.inScoop) return false;
         final dx = pearl.x - x;
         final dy = pearl.y - y;
         final dz = pearl.z - z;
@@ -325,7 +379,8 @@ class GlassCupPainter extends CustomPainter {
   GlassCupPainter({
     required this.assets,
     required this.shader,
-    required this.sim,
+    this.sim,
+    this.shot,
     required this.teaFill,
     required this.drink,
     required this.straw,
@@ -343,6 +398,7 @@ class GlassCupPainter extends CustomPainter {
   final CupAssets assets;
   final ui.FragmentShader shader;
   final PearlSim? sim;
+  final CupShot? shot;
   final double teaFill;
   final MilkTea drink;
   final Straw straw;
@@ -370,7 +426,7 @@ class GlassCupPainter extends CustomPainter {
     );
 
     _setUniforms(cam, plate, plateImg);
-    final scoopActive = sim?.scoop.visible ?? false;
+    final scoopActive = shot?.scoopVisible ?? sim?.scoop.visible ?? false;
     canvas.drawRect(
       _cupBounds(cam, plate, scoopActive: scoopActive)
           .intersect(Offset.zero & size),
@@ -397,12 +453,23 @@ class GlassCupPainter extends CustomPainter {
 
   void _setUniforms(CounterCamera cam, Rect plate, ui.Image plateImg) {
     final sim = this.sim;
-    final pearls = [
-      for (final pearl in sim?.pearls ?? const <Pearl>[])
-        if (pearl.spawned) pearl,
-    ];
+    final shot = this.shot;
+    final pearls = shot != null
+        ? shot.pearls
+        : [
+            for (final pearl in sim?.pearls ?? const <Pearl>[])
+              if (pearl.spawned)
+                DrawnPearl(
+                  x: pearl.x,
+                  y: pearl.y,
+                  z: pearl.z,
+                  radius: pearl.radius,
+                  squash: pearl.squash,
+                  inScoop: pearl.inScoop,
+                ),
+          ];
     final count = math.min(pearls.length, _maxPearls);
-    final ripples = sim != null ? sim.ripples : idleRipples;
+    final ripples = shot?.ripples ?? (sim != null ? sim.ripples : idleRipples);
 
     var index = 0;
     void put(Iterable<double> values) {
@@ -411,10 +478,12 @@ class GlassCupPainter extends CustomPainter {
       }
     }
 
-    final teaSurface = sim != null
-        ? sim.teaTop
-        : CupGeom.teaTopForFill(teaFill) + idleSlosh * 0.0035;
-    final totalSwirl = cupYaw + (sim?.swirlAngle ?? 0.0) + idleSwirl;
+    final teaSurface = shot?.teaTop ??
+        (sim != null
+            ? sim.teaTop
+            : CupGeom.teaTopForFill(teaFill) + idleSlosh * 0.0035);
+    final totalSwirl =
+        cupYaw + (shot?.swirlAngle ?? sim?.swirlAngle ?? 0.0) + idleSwirl;
 
     put([plate.left, plate.top, plate.width, plate.height]);
     put([
@@ -437,7 +506,7 @@ class GlassCupPainter extends CustomPainter {
     ]);
     put([
       teaSurface,
-      ((sim?.plan.stripeSeed ?? 17) % 97).toDouble(),
+      ((shot?.stripeSeed ?? sim?.plan.stripeSeed ?? 17) % 97).toDouble(),
       pixelRatio >= 1.5 ? 2.0 : 4.0,
       count.toDouble(),
     ]);
@@ -448,9 +517,10 @@ class GlassCupPainter extends CustomPainter {
     put([drink.blendFrom, drink.blendTo, drink.swirl, totalSwirl]);
     put(straw.uniforms(yaw: cupYaw));
     put(
-      sim != null
-          ? sim.scoop.uniforms()
-          : const [0, -0.1, 0, 0.0285, 1, 0, 0, 0.0301, 0, -1, 0, 0],
+      shot?.scoopUniforms ??
+          (sim != null
+              ? sim.scoop.uniforms()
+              : const [0, -0.1, 0, 0.0285, 1, 0, 0, 0.0301, 0, -1, 0, 0]),
     );
 
     for (var i = 0; i < _maxRipples; i++) {
@@ -459,15 +529,17 @@ class GlassCupPainter extends CustomPainter {
         at < 0
             ? const [0, 0, 0, 0]
             : [
-                ripples[at].x,
-                ripples[at].z,
+                ripples[at].x * math.cos(cupYaw) -
+                    ripples[at].z * math.sin(cupYaw),
+                ripples[at].x * math.sin(cupYaw) +
+                    ripples[at].z * math.cos(cupYaw),
                 ripples[at].age,
                 ripples[at].strength,
               ],
       );
     }
 
-    final useScoop = sim?.plan.useScoop ?? true;
+    final useScoop = shot != null || (sim?.plan.useScoop ?? true);
     final cosY = math.cos(cupYaw);
     final sinY = math.sin(cupYaw);
     for (var i = 0; i < _maxPearls; i++) {
