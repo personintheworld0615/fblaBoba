@@ -27,6 +27,38 @@ class CupGeom {
 
 enum BobaAmount { few, some, lots }
 
+enum CraftStage { intro, drink, topping, ice, done }
+
+enum IceLevel {
+  none(cubes: 0, label: 'No Ice'),
+  light(cubes: 2, label: 'Light'),
+  regular(cubes: 3, label: 'Regular'),
+  extra(cubes: 5, label: 'Extra');
+
+  const IceLevel({required this.cubes, required this.label});
+
+  final int cubes;
+  final String label;
+}
+
+enum ToppingType {
+  boba(id: 0, label: 'Tapioca Boba', isJelly: false),
+  mangoPopping(id: 1, label: 'Mango Popping', isJelly: false),
+  agarBoba(id: 2, label: 'Agar Boba', isJelly: false),
+  lycheeJelly(id: 3, label: 'Lychee Jelly', isJelly: true),
+  coconutJelly(id: 4, label: 'Coconut Jelly', isJelly: true);
+
+  const ToppingType({
+    required this.id,
+    required this.label,
+    required this.isJelly,
+  });
+
+  final int id;
+  final String label;
+  final bool isJelly;
+}
+
 class Ripple {
   Ripple({
     required this.x,

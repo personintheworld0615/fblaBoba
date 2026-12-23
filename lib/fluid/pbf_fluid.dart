@@ -33,8 +33,15 @@ class PbfFluid {
   late Float32List pearlR;
   late Float32List pearlStick;
   late Uint8List pearlLive;
+  late Uint8List pearlKind;
+  late Float32List pearlYaw, pearlTilt;
+  late Float32List pearlYawVel, pearlTiltVel;
+  late Float32List pearlSquash, pearlSquashVel;
+  late Float32List pearlPhase;
   late math.Random _pourRng;
   int pourCount = 0;
+  int activeKind = 0;
+  double _clock = 0;
   double _pearlPourElapsed = double.infinity;
 
   double viscosity = 0.18;
@@ -94,6 +101,14 @@ class PbfFluid {
     pearlR = Float32List(pearlCount);
     pearlStick = Float32List(pearlCount);
     pearlLive = Uint8List(pearlCount);
+    pearlKind = Uint8List(pearlCount);
+    pearlYaw = Float32List(pearlCount);
+    pearlTilt = Float32List(pearlCount);
+    pearlYawVel = Float32List(pearlCount);
+    pearlTiltVel = Float32List(pearlCount);
+    pearlSquash = Float32List(pearlCount);
+    pearlSquashVel = Float32List(pearlCount);
+    pearlPhase = Float32List(pearlCount);
     _pourRng = math.Random(1);
   }
 
@@ -140,6 +155,14 @@ class PbfFluid {
           ? 0.55 + _rng.nextDouble() * 0.4
           : 0;
       pearlLive[p] = p < pourCount ? 1 : 0;
+      pearlKind[p] = activeKind;
+      pearlYaw[p] = _rng.nextDouble() * math.pi * 2;
+      pearlTilt[p] = (_rng.nextDouble() - 0.5) * 0.35;
+      pearlYawVel[p] = 0;
+      pearlTiltVel[p] = 0;
+      pearlSquash[p] = 1.0;
+      pearlSquashVel[p] = 0;
+      pearlPhase[p] = _rng.nextDouble() * math.pi * 2;
       final layer = p ~/ 11;
       final slot = p % 11;
       final y = CupSpace.floorY + pearlR[p] + layer * 0.0094;
@@ -169,9 +192,10 @@ class PbfFluid {
   /// inside the scoop bowl (`bowlCenterX = 0.0273`, `innerRadius = 0.0255`)
   /// and assigns each pearl a critical tilt angle (`34°..70°`) based on its
   /// position along the scoop so NO pearl falls before the ladle actually turns!
-  void beginScoopPour({required int seed, int count = 23}) {
+  void beginScoopPour({required int seed, int count = 23, int kind = 0}) {
     final rng = math.Random(seed);
     _pourRng = math.Random(seed ^ 0x51f15e);
+    activeKind = kind;
     const bowlCenter = 0.0273;
     const bowlInner = 0.0255;
     final minCount = pearlCount < 8 ? pearlCount : 8;
@@ -181,12 +205,37 @@ class PbfFluid {
     final ly = Float32List(pearlCount);
     final lz = Float32List(pearlCount);
 
+    final isJelly = kind == 3 || kind == 4;
     for (var i = 0; i < pearlCount; i++) {
       pearlLive[i] = i < pourCount ? 1 : 0;
-      pearlR[i] = 0.0068 + rng.nextDouble() * 0.0019;
-      pearlStick[i] = rng.nextDouble() < 0.32
-          ? 0.45 + rng.nextDouble() * 0.55
-          : 0;
+      pearlKind[i] = kind;
+      pearlYaw[i] = rng.nextDouble() * math.pi * 2.0;
+      pearlTilt[i] = (rng.nextDouble() - 0.5) * 0.85;
+      pearlYawVel[i] = (rng.nextDouble() - 0.5) * (isJelly ? 4.5 : 1.5);
+      pearlTiltVel[i] = (rng.nextDouble() - 0.5) * (isJelly ? 4.0 : 1.0);
+      pearlSquash[i] = 1.0;
+      pearlSquashVel[i] = 0.0;
+      pearlPhase[i] = rng.nextDouble() * math.pi * 2.0;
+
+      if (kind == 2) {
+        // Agar boba: slightly smaller crisp crystal pearls
+        pearlR[i] = 0.0064 + rng.nextDouble() * 0.0016;
+        pearlStick[i] = 0;
+      } else if (kind == 3) {
+        // Lychee jelly: soft rectangular cubes/strips
+        pearlR[i] = 0.0068 + rng.nextDouble() * 0.0015;
+        pearlStick[i] = 0;
+      } else if (kind == 4) {
+        // Coconut jelly (nata de coco): firm cubic gel blocks
+        pearlR[i] = 0.0070 + rng.nextDouble() * 0.0015;
+        pearlStick[i] = 0;
+      } else {
+        // Tapioca boba & Mango popping balls: plump spheres
+        pearlR[i] = 0.0068 + rng.nextDouble() * 0.0019;
+        pearlStick[i] = kind == 0 && rng.nextDouble() < 0.32
+            ? 0.45 + rng.nextDouble() * 0.55
+            : 0;
+      }
       pearlInScoop[i] = pearlLive[i];
       if (pearlLive[i] == 0) continue;
       final maxR = bowlInner - pearlR[i] - 0.0006;
@@ -431,40 +480,105 @@ class PbfFluid {
   }
 
   void _stepPearls(double dt) {
+    _clock += dt;
     if (_pearlPourElapsed.isFinite) _pearlPourElapsed += dt;
     for (var i = 0; i < pearlCount; i++) {
       if (!pearlActive(i) || pearlInScoop[i] == 1) continue;
+
+      final kind = pearlKind[i];
+      final isLychee = kind == 3;
+      final isCoconut = kind == 4;
+      final isJelly = isLychee || isCoconut;
+      final isAgar = kind == 2;
+
+      // Damped elastic jiggle oscillator for jellies (and soft squash recovery for spheres)
+      if (isJelly) {
+        final kSpring = isLychee ? 210.0 : 300.0;
+        final cDamp = isLychee ? 6.0 : 7.8;
+        final acc = -kSpring * (pearlSquash[i] - 1.0) - cDamp * pearlSquashVel[i];
+        pearlSquashVel[i] += acc * dt;
+        pearlSquash[i] = (pearlSquash[i] + pearlSquashVel[i] * dt).clamp(0.74, 1.24);
+      } else {
+        pearlSquash[i] += (1.0 - pearlSquash[i]) * math.min(1.0, 9.5 * dt);
+      }
 
       final inLiquid = pearlY[i] <= CupSpace.fillHeight + pearlR[i] * 0.5;
       if (!inLiquid) {
         final g = CupSpace.gravity * (1.0 - pearlStick[i] * 0.35);
         pearlVy[i] -= g * dt;
+        if (isJelly) {
+          pearlYaw[i] += pearlYawVel[i] * dt;
+          pearlTilt[i] += pearlTiltVel[i] * dt;
+        }
       } else {
-        // Splash the tea when a pearl hits, then let sticky pearls sink slower.
+        // Splash the tea when a piece enters, exciting jelly wobble!
         if (_pearlSplashed[i] == 0 && pearlVy[i] < -0.08) {
           _pearlSplashed[i] = 1;
           _splashFluid(pearlX[i], pearlY[i], pearlZ[i], pearlVy[i]);
-          pearlVy[i] *= 0.40;
-          pearlVx[i] *= 0.62;
-          pearlVz[i] *= 0.62;
+          if (isJelly) {
+            pearlVy[i] *= isLychee ? 0.28 : 0.34;
+            pearlVx[i] *= 0.55;
+            pearlVz[i] *= 0.55;
+            pearlSquashVel[i] -= isLychee ? 2.8 : 2.2;
+            pearlTiltVel[i] *= 0.55;
+          } else {
+            pearlVy[i] *= 0.40;
+            pearlVx[i] *= 0.62;
+            pearlVz[i] *= 0.62;
+            pearlSquash[i] = 0.88;
+          }
         }
         final omega = yawRate;
         pearlVx[i] += (omega * omega * pearlX[i] + 2 * omega * pearlVz[i]) * dt;
         pearlVz[i] += (omega * omega * pearlZ[i] - 2 * omega * pearlVx[i]) * dt;
-        final sink = CupSpace.gravity * (0.28 - pearlStick[i] * 0.12);
-        pearlVy[i] -= sink * dt;
+
+        // Custom buoyancy & sink rate per topping:
+        // Lychee & coconut jellies are much closer to neutral buoyancy than boba!
+        final sinkFrac = isLychee
+            ? 0.105
+            : (isCoconut
+                  ? 0.145
+                  : (isAgar ? 0.22 : (0.28 - pearlStick[i] * 0.12)));
+        pearlVy[i] -= CupSpace.gravity * sinkFrac * dt;
+
+        // Anisotropic flat-plate flutter & tumble for sinking jellies!
+        if (isJelly && pearlVy[i] < -0.012 && pearlY[i] > CupSpace.floorY + pearlR[i] * 1.5) {
+          final flutter =
+              math.sin(_clock * (isLychee ? 5.2 : 4.4) + pearlPhase[i]) *
+              (-pearlVy[i]) *
+              (isLychee ? 1.8 : 1.2);
+          pearlVx[i] += math.cos(pearlYaw[i]) * flutter * dt;
+          pearlVz[i] += math.sin(pearlYaw[i]) * flutter * dt;
+          pearlTiltVel[i] += math.cos(_clock * 4.6 + pearlPhase[i]) * 2.4 * dt;
+        }
 
         final spd = math.sqrt(
           pearlVx[i] * pearlVx[i] +
               pearlVy[i] * pearlVy[i] +
               pearlVz[i] * pearlVz[i],
         );
-        final damp = math.exp(-(6.2 + 15.0 * spd + pearlStick[i] * 5.5) * dt);
+        final baseDrag = isLychee ? 7.8 : (isCoconut ? 6.8 : 6.2);
+        final quadDrag = isJelly ? 22.0 : 15.0;
+        final damp = math.exp(-(baseDrag + quadDrag * spd + pearlStick[i] * 5.5) * dt);
         pearlVx[i] *= damp;
         pearlVy[i] *= damp;
         pearlVz[i] *= damp;
 
-        // Couple gently to nearby PBF fluid current
+        // Jellies tumble in the liquid and gently level out near the floor
+        if (isJelly) {
+          final rotDamp = math.exp(-3.4 * dt);
+          pearlYawVel[i] *= rotDamp;
+          pearlTiltVel[i] *= rotDamp;
+          if (pearlY[i] < CupSpace.floorY + pearlR[i] * 1.6) {
+            // Flat-face resting torque toward horizontal
+            pearlTiltVel[i] -= pearlTilt[i] * 14.0 * dt;
+            pearlTiltVel[i] *= math.exp(-5.0 * dt);
+          }
+          pearlYaw[i] += (pearlYawVel[i] + omega * 0.35) * dt;
+          pearlTilt[i] = (pearlTilt[i] + pearlTiltVel[i] * dt).clamp(-1.1, 1.1);
+        }
+
+        // Couple to nearby PBF fluid current (lighter jellies swirl up easily!)
         var sx = 0.0, sy = 0.0, sz = 0.0, w = 0.0;
         for (var n = 0; n < particleCount; n++) {
           final ddx = pearlX[i] - px[n];
@@ -479,9 +593,11 @@ class PbfFluid {
           w += weight;
         }
         if (w > 0) {
-          pearlVx[i] += ((sx / w) - pearlVx[i]) * 0.14;
-          pearlVy[i] += ((sy / w) - pearlVy[i]) * 0.08;
-          pearlVz[i] += ((sz / w) - pearlVz[i]) * 0.14;
+          final coupleXZ = isLychee ? 0.34 : (isCoconut ? 0.28 : 0.14);
+          final coupleY = isJelly ? 0.18 : 0.08;
+          pearlVx[i] += ((sx / w) - pearlVx[i]) * coupleXZ;
+          pearlVy[i] += ((sy / w) - pearlVy[i]) * coupleY;
+          pearlVz[i] += ((sz / w) - pearlVz[i]) * coupleXZ;
         }
       }
 
@@ -587,13 +703,29 @@ class PbfFluid {
   }
 
   void _collidePearl(int i, {required bool applyDamping}) {
-    final r = pearlR[i];
+    final kind = pearlKind[i];
+    final isJelly = kind == 3 || kind == 4;
+    final r = isJelly ? pearlR[i] * 0.88 : pearlR[i];
     if (pearlY[i] < CupSpace.floorY + r) {
       pearlY[i] = CupSpace.floorY + r;
       if (applyDamping) {
-        if (pearlVy[i] < 0) pearlVy[i] *= -0.10;
-        pearlVx[i] *= 0.88;
-        pearlVz[i] *= 0.88;
+        final bounce = kind == 4
+            ? 0.28
+            : (kind == 3 ? 0.20 : (kind == 2 ? 0.22 : 0.10));
+        if (pearlVy[i] < -0.05) {
+          if (isJelly) {
+            pearlSquashVel[i] -= (-pearlVy[i]).clamp(0.0, 0.5) * 9.0;
+          } else {
+            pearlSquash[i] = 0.86;
+          }
+          pearlVy[i] = -pearlVy[i] * bounce;
+        } else if (pearlVy[i] < 0) {
+          pearlVy[i] = 0;
+        }
+        // Slippery wet gel slides smoothly compared to sticky tapioca
+        final floorFric = isJelly ? 0.94 : 0.88;
+        pearlVx[i] *= floorFric;
+        pearlVz[i] *= floorFric;
       }
     }
     // Only constrain inside cup wall when below or near the cup rim!

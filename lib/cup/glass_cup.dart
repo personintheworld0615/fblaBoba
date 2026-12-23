@@ -252,14 +252,17 @@ class CupAssets {
   }
 }
 
-/// One pearl ready for the ray-traced cup.
-/// In-cup pearls stay in cup space. Scoop pearls stay in world space.
+/// One topping piece (pearl or jelly) ready for the ray-traced cup.
+/// In-cup pieces stay in cup space. Scoop pieces stay in world space.
 class DrawnPearl {
   const DrawnPearl({
     required this.x,
     required this.y,
     required this.z,
     required this.radius,
+    this.kind = 0,
+    this.yaw = 0,
+    this.tilt = 0,
     this.squash = 1,
     this.inScoop = false,
   });
@@ -268,6 +271,9 @@ class DrawnPearl {
   final double y;
   final double z;
   final double radius;
+  final int kind;
+  final double yaw;
+  final double tilt;
   final double squash;
   final bool inScoop;
 }
@@ -282,6 +288,8 @@ class CupShot {
     required this.swirlAngle,
     required this.stripeSeed,
     required this.ripples,
+    this.pourerUniforms = const [0, -0.1, 0, 1, 0, 0, 3, 1, 0, 0, 0, 0],
+    this.pourerVisible = false,
   });
 
   final List<DrawnPearl> pearls;
@@ -291,6 +299,8 @@ class CupShot {
   final double swirlAngle;
   final int stripeSeed;
   final List<Ripple> ripples;
+  final List<double> pourerUniforms;
+  final bool pourerVisible;
 }
 
 /// Wide boba straw leaning on the rim. Lifts out while the scoop pours pearls,
@@ -402,12 +412,12 @@ class GlassCupPainter extends CustomPainter {
     );
 
     _setUniforms(cam, plate, plateImg);
-    final scoopActive = shot.scoopVisible;
+    final toolActive = shot.scoopVisible || shot.pourerVisible;
     canvas.drawRect(
       _cupBounds(
         cam,
         plate,
-        scoopActive: scoopActive,
+        scoopActive: toolActive,
       ).intersect(Offset.zero & size),
       Paint()..shader = shader,
     );
@@ -468,6 +478,7 @@ class GlassCupPainter extends CustomPainter {
     put([drink.blendFrom, drink.blendTo, drink.swirl, totalSwirl]);
     put(straw.uniforms(yaw: cupYaw));
     put(shot.scoopUniforms);
+    put(shot.pourerUniforms);
 
     for (var i = 0; i < _maxRipples; i++) {
       final at = ripples.length - 1 - i;
@@ -493,12 +504,26 @@ class GlassCupPainter extends CustomPainter {
         continue;
       }
       final pearl = pearls[i];
-      final microns = (pearl.radius * 1e6).floorToDouble();
-      // Rotate in-cup pearls with the 3D cup spin; keep pearls riding inside the
-      // scoop locked to the world-space ladle!
+      // Rotate in-cup toppings with the 3D cup spin; keep pieces riding inside
+      // the scoop locked to the world-space ladle!
       final px = pearl.inScoop ? pearl.x : (pearl.x * cosY - pearl.z * sinY);
       final pz = pearl.inScoop ? pearl.z : (pearl.x * sinY + pearl.z * cosY);
-      put([px, pearl.y, pz, microns + pearl.squash.clamp(0.7, 1.2) / 2.0]);
+      put([px, pearl.y, pz, pearl.radius]);
+    }
+
+    for (var i = 0; i < _maxPearls; i++) {
+      if (i >= count) {
+        put(const [0, 0, 0, 1]);
+        continue;
+      }
+      final pearl = pearls[i];
+      final yaw = pearl.inScoop ? pearl.yaw : (pearl.yaw + cupYaw);
+      put([
+        pearl.kind.toDouble(),
+        yaw,
+        pearl.tilt,
+        pearl.squash.clamp(0.72, 1.26),
+      ]);
     }
 
     shader.setImageSampler(0, plateImg, filterQuality: FilterQuality.low);

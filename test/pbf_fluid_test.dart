@@ -109,4 +109,52 @@ void main() {
     expect(maxX - minX, greaterThan(0.028));
     expect(maxZ - minZ, greaterThan(0.028));
   });
+
+  test('jellies have slower buoyant sink, elastic wobble, and tumble vs boba', () {
+    double averageDepthAfterSink(int kind) {
+      final fluid = PbfFluid(particleCount: 180, pearlCount: 16, seed: 9)
+        ..beginScoopPour(seed: 42, count: 14, kind: kind);
+      // Release all pieces at the top of the liquid at identical height & size
+      for (var i = 0; i < 14; i++) {
+        fluid.pearlInScoop[i] = 0;
+        fluid.pearlR[i] = 0.0074;
+        fluid.pearlStick[i] = 0;
+        fluid.pearlX[i] = math.cos(i * 0.9) * 0.014;
+        fluid.pearlZ[i] = math.sin(i * 0.9) * 0.014;
+        fluid.pearlY[i] = CupSpace.fillHeight + 0.012;
+        fluid.pearlVx[i] = 0;
+        fluid.pearlVy[i] = -0.35;
+        fluid.pearlVz[i] = 0;
+      }
+      var maxSquashDev = 0.0;
+      for (var s = 0; s < 55; s++) {
+        fluid.step(1 / 60);
+        for (var i = 0; i < 14; i++) {
+          maxSquashDev = math.max(
+            maxSquashDev,
+            (fluid.pearlSquash[i] - 1.0).abs(),
+          );
+        }
+      }
+      if (kind == 3 || kind == 4) {
+        expect(maxSquashDev, greaterThan(0.015));
+      }
+      var sumY = 0.0;
+      for (var i = 0; i < 14; i++) {
+        sumY += fluid.pearlY[i];
+      }
+      return sumY / 14.0;
+    }
+
+    final bobaY = averageDepthAfterSink(0);
+    final mangoY = averageDepthAfterSink(1);
+    final lycheeY = averageDepthAfterSink(3);
+    final coconutY = averageDepthAfterSink(4);
+
+    // Mango popping boba shares boba's spherical sink physics
+    expect((mangoY - bobaY).abs(), lessThan(0.012));
+    // Lychee and coconut jellies stay noticeably higher (more buoyant / fluttery)
+    expect(lycheeY, greaterThan(bobaY + 0.008));
+    expect(coconutY, greaterThan(bobaY + 0.005));
+  });
 }

@@ -25,8 +25,12 @@ uniform vec4 uStrawB;      // top xyz, 1 when visible
 uniform vec4 uScoopPos;    // bowl center xyz, innerRadius
 uniform vec4 uScoopU;      // handle axis U xyz, outerRadius
 uniform vec4 uScoopV;      // mouth normal V xyz, 1 when visible
-uniform vec4 uRipples[8];  // x, z, age, strength
-uniform vec4 uPearls[36];  // x, y, z, packed microns + squash
+uniform vec4 uPourer;      // spoutX, spoutY, streamFlow (0..1), fillFrac (0..1)
+uniform vec4 uPourerAxes;  // tiltAngle, pitcherVisible (0..1), iceCount (0..5), iceDrop (0..1)
+uniform vec4 uStream;      // headU, tailU, impactX, splash
+uniform vec4 uRipples[8];    // x, z, age, strength
+uniform vec4 uPearls[36];    // x, y, z, radius
+uniform vec4 uPearlMeta[36]; // kind, yaw, tilt, squash
 
 uniform sampler2D uPlate;
 uniform sampler2D uRoom;
@@ -57,6 +61,8 @@ const int PEARL = 8;
 const int STRAW = 9;
 const int SCOOP = 10;
 const int ICE = 11;
+const int POURER = 12;
+const int STREAM = 13;
 
 // Golden-hour window key light: right, up (-y), and slightly behind the cup.
 const vec3 SUN = vec3(0.842, -0.497, -0.209);
@@ -160,8 +166,7 @@ float disc(vec3 ro, vec3 rd, float y, float r0, float r1) {
   return (r >= r0 && r <= r1) ? t : FAR;
 }
 
-float pearlRadius(vec4 p) { return floor(p.w) * 1e-6; }
-float pearlSquash(vec4 p) { return fract(p.w) * 2.0; }
+float pearlRadius(vec4 p) { return p.w; }
 
 float straw(vec3 ro, vec3 rd, out float inside, out vec3 n) {
   inside = 0.0;
@@ -310,6 +315,309 @@ float hitScoop(vec3 ro, vec3 rd, out vec3 n, out float kind) {
   return bestT;
 }
 
+// Ray-capsule intersection helper for pitcher handle & pouring liquid stream.
+float hitCapsule(vec3 ro, vec3 rd, vec3 a, vec3 b, float r, out vec3 n) {
+  n = vec3(0.0, -1.0, 0.0);
+  vec3 ba = b - a;
+  vec3 oa = ro - a;
+  float baba = dot(ba, ba);
+  float bard = dot(ba, rd);
+  float baoa = dot(ba, oa);
+  float rdoa = dot(rd, oa);
+  float oaoa = dot(oa, oa);
+  float A = baba - bard * bard;
+  float B = baba * rdoa - baoa * bard;
+  float C = baba * oaoa - baoa * baoa - r * r * baba;
+  float h = B * B - A * C;
+  if (h >= 0.0 && abs(A) > 1e-9) {
+    float t = (-B - sqrt(h)) / A;
+    float y = baoa + t * bard;
+    if (t > EPS && y > 0.0 && y < baba) {
+      vec3 hp = ro + rd * t;
+      n = normalize((hp - a) - ba * (y / baba));
+      return t;
+    }
+    vec3 oc = (y <= 0.0) ? oa : (ro - b);
+    float b2 = dot(rd, oc);
+    float c2 = dot(oc, oc) - r * r;
+    float h2 = b2 * b2 - c2;
+    if (h2 > 0.0) {
+      float tc = -b2 - sqrt(h2);
+      if (tc > EPS) {
+        n = normalize(oc + rd * tc);
+        return tc;
+      }
+    }
+  }
+  return FAR;
+}
+
+// 3D sculpted brushed stainless-steel barista pitcher with pinched V-spout,
+// rolled rim lip, curved ribbon handle, and visible liquid inside.
+// `matKind`: 0 = outer brushed steel, 1 = inner cavity steel, 2 = milk tea inside pitcher.
+float hitPourer(vec3 ro, vec3 rd, out vec3 n, out float matKind) {
+  n = vec3(0.0, -1.0, 0.0);
+  matKind = 0.0;
+  if (uPourerAxes.y < 0.5) return FAR;
+
+  float tilt = uPourerAxes.x;
+  vec3 pivot = vec3(uPourer.x, uPourer.y, 0.0);
+  vec3 lp = ro - pivot;
+  vec3 ld = rd;
+  lp.xy = rot2(lp.xy, tilt);
+  ld.xy = rot2(ld.xy, tilt);
+  // Shift so pitcher cylinder axis is at x = 0, rim at y = 0, base at y = 0.088
+  // Spout tip sits right at lp.x = -0.033 (so pivot is at the spout lip!)
+  lp.x -= 0.032;
+
+  float best = FAR;
+  vec3 bestN = vec3(0.0, -1.0, 0.0);
+  float bestMat = 0.0;
+
+  // Tapered barista pitcher body: top r = 0.026, bottom r = 0.037, height = 0.088
+  float rTop = 0.026;
+  float rBot = 0.037;
+  float hPitch = 0.088;
+  float kp = (rBot - rTop) / hPitch;
+
+  float d = cone(lp, ld, rTop, kp, 0.001, hPitch);
+  if (d < best) {
+    best = d;
+    vec3 hp = lp + ld * d;
+    vec2 rad = normalize(hp.xz);
+    // Subtle rolled flare near top rim & soft bevel near base
+    float flare = smoothstep(0.012, 0.0, hp.y) * 0.28;
+    float baseRnd = smoothstep(hPitch - 0.007, hPitch, hp.y) * 0.65;
+    bestN = normalize(vec3(rad.x, -kp - flare + baseRnd, rad.y));
+    // Brushed steel rim collar & base foot; borosilicate glass body showing the drink!
+    bestMat = (hp.y < 0.011 || hp.y > hPitch - 0.007) ? 0.0 : 3.0;
+  }
+  d = cone(lp, ld, rTop - 0.0020, kp, 0.001, hPitch - 0.003);
+  if (d < best) {
+    best = d;
+    vec3 hp = lp + ld * d;
+    vec2 rad = normalize(hp.xz);
+    bestN = -normalize(vec3(rad.x, -kp, rad.y));
+    bestMat = 1.0;
+  }
+  d = disc(lp, ld, hPitch, 0.0, rBot);
+  if (d < best) {
+    best = d;
+    bestN = vec3(0.0, 1.0, 0.0);
+    bestMat = 0.0;
+  }
+  // Rolled stainless rim lip
+  d = disc(lp, ld, 0.001, rTop - 0.0022, rTop + 0.0010);
+  if (d < best) {
+    best = d;
+    vec3 hp = lp + ld * d;
+    vec2 rad = normalize(hp.xz);
+    bestN = normalize(vec3(rad.x * 0.35, -1.0, rad.y * 0.35));
+    bestMat = 0.0;
+  }
+
+  // Pinched latte-art V-spout beak extending smoothly to lp.x = -0.033
+  vec3 spN;
+  d = hitCapsule(lp, ld, vec3(-0.024, 0.004, -0.0045), vec3(-0.032, 0.001, 0.0), 0.0024, spN);
+  if (d < best) { best = d; bestN = spN; bestMat = 0.0; }
+  d = hitCapsule(lp, ld, vec3(-0.024, 0.004, 0.0045), vec3(-0.032, 0.001, 0.0), 0.0024, spN);
+  if (d < best) { best = d; bestN = spN; bestMat = 0.0; }
+  d = hitCapsule(lp, ld, vec3(-0.025, 0.011, 0.0), vec3(-0.032, 0.0015, 0.0), 0.0032, spN);
+  if (d < best) { best = d; bestN = spN; bestMat = 0.0; }
+
+  // Visible milk-tea liquid surface inside the tilted pitcher right up to the spout
+  if (abs(rd.y) > 1e-5) {
+    float liqWorldY = uPourer.y + 0.004 + (1.0 - uPourer.z) * 0.006;
+    float tLiq = (liqWorldY - ro.y) / rd.y;
+    if (tLiq > EPS && tLiq < best) {
+      vec3 hp = lp + ld * tLiq;
+      if (hp.y > 0.001 && hp.y < hPitch - 0.004) {
+        float rAt = rTop + kp * hp.y - 0.0018;
+        if (length(hp.xz) <= rAt) {
+          best = tLiq;
+          vec3 wN = vec3(0.0, -1.0, 0.0);
+          wN.xy = rot2(wN.xy, tilt);
+          bestN = wN;
+          bestMat = 2.0;
+        }
+      }
+    }
+  }
+
+  // Smoothly curved 5-segment barista ribbon C-handle on the right (+x) side
+  vec3 hPts[6];
+  hPts[0] = vec3(0.026, 0.010, 0.0);
+  hPts[1] = vec3(0.044, 0.011, 0.0);
+  hPts[2] = vec3(0.053, 0.025, 0.0);
+  hPts[3] = vec3(0.054, 0.047, 0.0);
+  hPts[4] = vec3(0.047, 0.065, 0.0);
+  hPts[5] = vec3(0.034, 0.072, 0.0);
+  for (int i = 0; i < 5; i++) {
+    vec3 hn;
+    d = hitCapsule(lp, ld, hPts[i], hPts[i + 1], 0.0033, hn);
+    if (d < best) { best = d; bestN = hn; bestMat = 0.0; }
+  }
+
+  if (best < FAR) {
+    bestN.xy = rot2(bestN.xy, -tilt);
+    n = normalize(bestN);
+    matKind = bestMat;
+  }
+  return best;
+}
+
+// Gravity-driven parabolic milk-tea stream with falling head & tail.
+float hitStream(vec3 ro, vec3 rd, out vec3 n, out float alongU) {
+  n = vec3(0.0, 0.0, 1.0);
+  alongU = 0.0;
+  float flow = uPourer.z;
+  float headU = uStream.x;
+  float tailU = uStream.y;
+  if (flow < 0.02 || headU - tailU < 0.02) return FAR;
+
+  vec3 p0 = vec3(uPourer.x + 0.001, uPourer.y + 0.002, 0.0);
+  float endY = min(uTea.x + 0.005, uCup.z);
+  if (endY <= p0.y + 0.006) return FAR;
+  vec3 p1 = vec3(uStream.z, endY, 0.0);
+
+  float best = FAR;
+  float uA = tailU;
+  vec3 prev = vec3(
+    mix(p0.x, p1.x, 1.0 - pow(1.0 - uA, 1.55)),
+    mix(p0.y, p1.y, uA * uA * 0.65 + uA * 0.35),
+    0.0
+  );
+  const int SEGS = 6;
+  for (int i = 1; i <= SEGS; i++) {
+    float frac = float(i) / float(SEGS);
+    float u = mix(tailU, headU, frac);
+    vec3 cur = vec3(
+      mix(p0.x, p1.x, 1.0 - pow(1.0 - u, 1.55)),
+      mix(p0.y, p1.y, u * u * 0.65 + u * 0.35),
+      0.0
+    );
+    // Stream narrows slightly as gravity accelerates it, with rounded tip/tail
+    float tipTaper = smoothstep(tailU, min(tailU + 0.06, headU), u) *
+                     (1.0 - 0.25 * smoothstep(max(headU - 0.06, tailU), headU, u));
+    float ripple = 1.0 + 0.06 * sin(u * 32.0 - uPourer.w * 26.0);
+    float rad = mix(0.0044, 0.0025, u) * sqrt(flow) * max(tipTaper, 0.45) * ripple;
+    vec3 sn;
+    float d = hitCapsule(ro, rd, prev, cur, rad, sn);
+    if (d < best) {
+      best = d;
+      n = sn;
+      alongU = u;
+    }
+    prev = cur;
+  }
+  return best;
+}
+
+// Exact rounded-box SDF & analytical gradient for true rounded jelly silhouettes.
+float sdRoundBox(vec3 p, vec3 b, float r) {
+  vec3 q = abs(p) - (b - vec3(r));
+  return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0) - r;
+}
+
+vec3 roundBoxGrad(vec3 p, vec3 b, float r) {
+  vec3 q = abs(p) - (b - vec3(r));
+  vec3 g;
+  if (max(q.x, max(q.y, q.z)) > 0.0) {
+    g = normalize(max(q, 0.0));
+  } else {
+    g = step(q.yzx, q.xyz) * step(q.zxy, q.xyz);
+  }
+  return sign(p) * normalize(g + vec3(1e-6));
+}
+
+// True ray-traced rounded-box entry hit (sphere-traced inside rotated AABB).
+float hitRoundedJelly(
+  vec3 ro,
+  vec3 rd,
+  vec3 center,
+  vec3 bSize,
+  float cornerR,
+  vec2 yawTilt,
+  out vec3 nEntry
+) {
+  nEntry = vec3(0.0, -1.0, 0.0);
+  vec3 p = ro - center;
+  vec3 d = rd;
+  p.xz = rot2(p.xz, yawTilt.x);
+  d.xz = rot2(d.xz, yawTilt.x);
+  p.xy = rot2(p.xy, yawTilt.y);
+  d.xy = rot2(d.xy, yawTilt.y);
+
+  vec3 invD = 1.0 / (sign(d) * max(abs(d), vec3(1e-6)));
+  vec3 t0 = (-bSize - p) * invD;
+  vec3 t1 = (bSize - p) * invD;
+  vec3 tmin = min(t0, t1);
+  vec3 tmax = max(t0, t1);
+  float tNear = max(max(tmin.x, tmin.y), tmin.z);
+  float tFar = min(min(tmax.x, tmax.y), tmax.z);
+  if (tNear >= tFar || tFar <= EPS) return FAR;
+
+  float t = max(tNear, EPS);
+  if (tNear <= EPS && sdRoundBox(p + d * t, bSize, cornerR) < -1e-4) {
+    return FAR;
+  }
+
+  for (int k = 0; k < 10; k++) {
+    float dist = sdRoundBox(p + d * t, bSize, cornerR);
+    if (dist < 1.5e-5) {
+      vec3 ln = roundBoxGrad(p + d * t, bSize, cornerR);
+      ln.xy = rot2(ln.xy, -yawTilt.y);
+      ln.xz = rot2(ln.xz, -yawTilt.x);
+      nEntry = normalize(ln);
+      return t;
+    }
+    t += dist;
+    if (t > tFar) return FAR;
+  }
+  return FAR;
+}
+
+// Exact internal chord exit for a refracted ray travelling inside a rounded jelly.
+float exitRoundedJelly(
+  vec3 pEntry,
+  vec3 rdIn,
+  vec3 center,
+  vec3 bSize,
+  float cornerR,
+  vec2 yawTilt,
+  out vec3 nExit
+) {
+  vec3 p = pEntry - center;
+  vec3 d = rdIn;
+  p.xz = rot2(p.xz, yawTilt.x);
+  d.xz = rot2(d.xz, yawTilt.x);
+  p.xy = rot2(p.xy, yawTilt.y);
+  d.xy = rot2(d.xy, yawTilt.y);
+
+  vec3 invD = 1.0 / (sign(d) * max(abs(d), vec3(1e-6)));
+  vec3 t0 = (-bSize - p) * invD;
+  vec3 t1 = (bSize - p) * invD;
+  vec3 tmax = max(t0, t1);
+  float tFarIn = min(min(tmax.x, tmax.y), tmax.z);
+
+  float tBack = max(tFarIn, 0.001);
+  for (int k = 0; k < 8; k++) {
+    float dist = sdRoundBox(p + d * tBack, bSize, cornerR);
+    if (dist < 2e-5) break;
+    tBack -= dist;
+    if (tBack <= 0.0005) {
+      tBack = 0.0005;
+      break;
+    }
+  }
+  float L = max(tBack, 0.0006);
+  vec3 ln = roundBoxGrad(p + d * L, bSize, cornerR);
+  ln.xy = rot2(ln.xy, -yawTilt.y);
+  ln.xz = rot2(ln.xz, -yawTilt.x);
+  nExit = normalize(ln);
+  return L;
+}
+
 // Rounded ice cube intersection (oriented rounded box floating at teaTop).
 float roundedBoxEntryExit(
   vec3 ro,
@@ -361,8 +669,15 @@ float hitIceCubes(vec3 ro, vec3 rd, out float tExit, out vec3 nIce) {
   tExit = FAR;
   nIce = vec3(0.0, -1.0, 0.0);
 
-  // Three sculpted rounded ice cubes bobbing near the surface, clear of straw.
-  for (int i = 0; i < 3; i++) {
+  int iceCount = int(uPourerAxes.z + 0.5);
+  if (iceCount <= 0 || uPourer.w < 0.14) return FAR;
+
+  float drop = clamp(uPourerAxes.w, 0.0, 1.0);
+  float dropOff = (1.0 - drop) * (1.0 - drop) * 0.044 - sin(drop * PI * 2.0) * (1.0 - drop) * 0.003;
+
+  // Up to 5 sculpted rounded ice cubes bobbing near the surface, clear of straw.
+  for (int i = 0; i < 5; i++) {
+    if (i >= iceCount) break;
     vec2 baseXZ;
     vec3 halfSize;
     vec2 angles;
@@ -374,10 +689,18 @@ float hitIceCubes(vec3 ro, vec3 rd, out float tExit, out vec3 nIce) {
       baseXZ = vec2(0.0115, 0.0165);
       halfSize = vec3(0.0090, 0.0072, 0.0088);
       angles = vec2(1.65 + swirl, -0.18);
-    } else {
+    } else if (i == 2) {
       baseXZ = vec2(-0.0135, -0.0155);
       halfSize = vec3(0.0094, 0.0074, 0.0090);
       angles = vec2(-0.85 + swirl, 0.16);
+    } else if (i == 3) {
+      baseXZ = vec2(0.0020, -0.0040);
+      halfSize = vec3(0.0086, 0.0070, 0.0084);
+      angles = vec2(0.95 + swirl, -0.14);
+    } else {
+      baseXZ = vec2(-0.0030, 0.0210);
+      halfSize = vec3(0.0084, 0.0068, 0.0082);
+      angles = vec2(-1.40 + swirl, 0.19);
     }
     vec2 xz = rot2(baseXZ, swirl);
     // Subtle bob when ripples pass
@@ -390,7 +713,7 @@ float hitIceCubes(vec3 ro, vec3 rd, out float tExit, out vec3 nIce) {
       }
     }
     // Protrude ~2.4mm above teaTop while ~12.5mm sits submerged below teaTop
-    vec3 center = vec3(xz.x, teaTop + halfSize.y - 0.0024 + bob, xz.y);
+    vec3 center = vec3(xz.x, teaTop + halfSize.y - 0.0024 + bob - dropOff, xz.y);
     float ex;
     vec3 ni;
     float d = roundedBoxEntryExit(ro, rd, center, halfSize, angles, ex, ni);
@@ -423,10 +746,11 @@ float windowGlow(vec3 d) {
 // compote / matcha cascades on the inside of the glass wall.
 // Returns vec2(haloAmount, darkCoreAmount).
 vec2 wallStreaks(vec3 p) {
-  float depth = p.y - uTea.x;
-  float span = max(uCup.z - uTea.x, 0.02);
-  float h = clamp(depth / span, -0.08, 1.0);
-  if (h < -0.03 || uSyrup.w <= 0.01) return vec2(0.0);
+  // Anchor height to the fixed full-cup span so rising milk tea never rubber-stretches!
+  const float FULL_SPAN = 0.118;
+  float fullTop = uCup.z - FULL_SPAN;
+  float h = clamp((p.y - fullTop) / FULL_SPAN, -0.08, 1.0);
+  if (p.y < uTea.x - 0.002 || h < -0.03 || uSyrup.w <= 0.01) return vec2(0.0);
 
   float seed = uTea.y;
   float style = uMid.w;
@@ -488,9 +812,10 @@ vec2 wallStreaks(vec3 p) {
 
 // Local 3-phase creamy milk-tea scattering albedo at any 3D point inside the cup.
 vec3 sampleTeaAlbedo(vec3 p) {
-  float depth = max(p.y - uTea.x, 0.0);
-  float span = max(uCup.z - uTea.x, 0.02);
-  float h = clamp(depth / span, 0.0, 1.0);
+  // Anchor gradient to fixed full-cup span so layers stay physically stable while pouring
+  const float FULL_SPAN = 0.118;
+  float fullTop = uCup.z - FULL_SPAN;
+  float h = clamp((p.y - fullTop) / FULL_SPAN, 0.0, 1.0);
   float R = max(innerRadius(p.y), 0.01);
   float radial = clamp(length(p.xz) / R, 0.0, 1.0);
 
@@ -614,6 +939,151 @@ vec3 shadePearl(vec3 p, vec3 n, vec3 rd, int index, float inTea) {
   return c;
 }
 
+// True dual-interface ray-traced refraction + Beer-Lambert volume transmission
+// for Mango Popping Boba (1), Agar Boba (2), Lychee Jelly (3), Coconut Jelly (4).
+void traceTranslucentTopping(
+  vec3 pEntry,
+  vec3 nEntry,
+  vec3 rd,
+  int index,
+  vec4 q,
+  vec4 qMeta,
+  float inTea,
+  inout vec3 light,
+  inout vec3 pass,
+  out vec3 nextRo,
+  out vec3 nextRd
+) {
+  float kind = qMeta.x;
+  float r = pearlRadius(q);
+  float sq = clamp(qMeta.w, 0.72, 1.26);
+  float invSqrtSq = inversesqrt(sq);
+  float tone = hash1(vec3(float(index) + 0.5, 4.7, 9.1));
+
+  // Strong neighbor crevice AO (just like Tapioca Boba) so stacked pieces pop!
+  float open = 1.0;
+  int count = int(uTea.w);
+  for (int i = 0; i < 36; i++) {
+    if (i >= count) break;
+    if (i == index) continue;
+    vec3 to = uPearls[i].xyz - pEntry;
+    float d2 = dot(to, to);
+    float rad = pearlRadius(uPearls[i]);
+    if (d2 > rad * rad * 11.0) continue;
+    float facing = dot(nEntry, to) / sqrt(d2);
+    open *= 1.0 - clamp(0.32 + facing * 0.68, 0.0, 1.0) * clamp(rad * rad / d2, 0.0, 1.0) * 0.74;
+  }
+  if (pEntry.y > 0.0) {
+    open *= 0.72 + 0.28 * clamp((uCup.z - pEntry.y) / 0.012, 0.0, 1.0);
+  }
+
+  float n1 = inTea > 0.5 ? 1.345 : 1.0;
+  float n2 = kind < 1.5 ? 1.48 : (kind < 2.5 ? 1.46 : (kind < 3.5 ? 1.43 : 1.44));
+
+  // 1. Entry interface Fresnel reflection & crisp wet specular highlight
+  float cosI1 = max(-dot(rd, nEntry), 0.0);
+  float F1 = fresnel(cosI1, n1, n2);
+  vec3 r1 = reflect(rd, nEntry);
+  vec3 frontSpec = min(room(r1), vec3(16.0)) * (F1 * mix(1.0, 1.8, inTea)) * mix(0.45, 1.0, open);
+  float glint = pow(max(dot(r1, normalize(SUN + vec3(-0.20, -0.24, 0.72))), 0.0), 86.0);
+  float glint2 = pow(max(dot(r1, normalize(vec3(-0.4, -0.7, 0.55))), 0.0), 44.0) * (1.0 - inTea);
+  frontSpec += vec3(1.0, 0.96, 0.88) * (glint * mix(1.15, 0.68, inTea) + glint2 * 0.34 + windowGlow(r1) * 0.26 * (1.0 - inTea * 0.55)) * open;
+
+  // 2. Snell's law refraction into the topping
+  vec3 rdIn = refract(rd, nEntry, n1 / n2);
+  if (dot(rdIn, rdIn) < 0.5) rdIn = rd;
+
+  // 3. Exact internal path length L and exit surface normal nExit
+  float L = r * 1.4;
+  vec3 pExit = pEntry + rdIn * L;
+  vec3 nExit = -nEntry;
+
+  if (kind < 2.5) {
+    vec3 scale = vec3(1.0 / invSqrtSq, 1.0 / sq, 1.0 / invSqrtSq);
+    vec3 pStart = pEntry + rdIn * (EPS * 6.0);
+    vec3 oc = (pStart - q.xyz) * scale;
+    vec3 dir = rdIn * scale;
+    float A = dot(dir, dir);
+    float B = dot(oc, dir);
+    float C = dot(oc, oc) - r * r;
+    float h = max(B * B - A * C, 0.0);
+    L = max((-B + sqrt(h)) / max(A, 1e-9), 0.0006);
+    pExit = pStart + rdIn * L;
+    nExit = normalize((pExit - q.xyz) * scale * scale);
+  } else {
+    vec3 halfSize = kind < 3.5
+      ? vec3(r * 1.18 * invSqrtSq, r * 0.64 * sq, r * 0.90 * invSqrtSq)
+      : vec3(r * 0.92 * invSqrtSq, r * 0.84 * sq, r * 0.92 * invSqrtSq);
+    float minAxis = min(halfSize.x, min(halfSize.y, halfSize.z));
+    float cornerR = kind < 3.5 ? minAxis * 0.42 : minAxis * 0.26;
+    L = exitRoundedJelly(pEntry, rdIn, q.xyz, halfSize, cornerR, qMeta.yz, nExit);
+    pExit = pEntry + rdIn * L;
+  }
+
+  // 4. Physical Beer-Lambert absorption & internal subsurface scatter
+  vec3 sigmaAbsorb;
+  float sigmaScatter;
+  vec3 scatterAlbedo;
+  vec3 caustic = vec3(0.0);
+
+  float ndl = clamp(dot(nEntry, SUN) * 0.65 + 0.35, 0.0, 1.0);
+  float exitLit = clamp(dot(nExit, SUN) * 0.6 + 0.4, 0.0, 1.0);
+  float backLit = clamp(dot(rdIn, SUN) * 0.5 + 0.5, 0.0, 1.0);
+  vec3 irrad = (vec3(0.46, 0.44, 0.42) + vec3(0.48, 0.42, 0.34) * ndl + vec3(0.28, 0.23, 0.18) * backLit) * open;
+
+  if (kind < 1.5) {
+    // 1: MANGO POPPING BOBA — clear golden-orange juice lens inside taut alginate skin
+    sigmaAbsorb = mix(vec3(16.0, 88.0, 390.0), vec3(22.0, 112.0, 420.0), tone);
+    sigmaScatter = 32.0;
+    scatterAlbedo = vec3(1.00, 0.50, 0.03);
+    // Focused internal caustic where sunlight refracts through the liquid sphere
+    float focus = pow(max(dot(nExit, normalize(SUN + vec3(-0.1, 0.15, 0.2))), 0.0), 3.2);
+    caustic = vec3(1.00, 0.64, 0.06) * (focus * 0.62 + 0.18 * exitLit) * exp(-L * 38.0) * open;
+  } else if (kind < 2.5) {
+    // 2: AGAR BOBA — glassy crystal-clear konjac pearl with subtle pearlescent glow
+    sigmaAbsorb = vec3(18.0, 20.0, 24.0);
+    sigmaScatter = 26.0;
+    scatterAlbedo = mix(vec3(0.88, 0.87, 0.85), uMilk.rgb, 0.18 * inTea);
+    float focus = pow(max(dot(nExit, SUN), 0.0), 4.0);
+    caustic = vec3(0.95, 0.94, 0.91) * focus * 0.28 * exp(-L * 20.0) * open;
+  } else if (kind < 3.5) {
+    // 3: LYCHEE JELLY — watery translucent opalescent strip with delicate blush edge
+    sigmaAbsorb = vec3(24.0, 32.0, 32.0);
+    sigmaScatter = 52.0;
+    scatterAlbedo = mix(vec3(0.96, 0.89, 0.90), vec3(0.92, 0.85, 0.87), tone);
+    caustic = vec3(1.00, 0.92, 0.93) * pow(exitLit, 2.2) * 0.18 * exp(-L * 24.0) * open;
+  } else {
+    // 4: COCONUT JELLY (Nata de Coco) — chewy translucent milky-ivory fibrous cube
+    float fiber = noise(pEntry * 310.0 + float(index) * 3.7);
+    sigmaAbsorb = vec3(30.0, 34.0, 48.0);
+    sigmaScatter = 108.0 + fiber * 28.0;
+    scatterAlbedo = mix(vec3(0.93, 0.91, 0.85), vec3(0.98, 0.96, 0.90), fiber * 0.6 + tone * 0.4);
+    caustic = vec3(0.99, 0.96, 0.88) * pow(exitLit, 2.4) * 0.14 * exp(-L * 34.0) * open;
+  }
+
+  vec3 trans = exp(-L * sigmaAbsorb);
+  float scatterProb = 1.0 - exp(-L * sigmaScatter);
+  vec3 volLight = scatterProb * scatterAlbedo * irrad + caustic;
+
+  // 5. Exit interface Fresnel & refraction back into tea/air
+  float cosI2 = max(dot(rdIn, nExit), 0.0);
+  float F2 = fresnel(cosI2, n2, n1);
+  vec3 r2 = reflect(rdIn, -nExit);
+  vec3 backRefl = min(room(r2), vec3(11.0)) * (F2 * mix(1.0, 1.9, inTea)) * trans * mix(0.45, 0.95, open);
+
+  vec3 rdOut = refract(rdIn, -nExit, n2 / n1);
+  if (dot(rdOut, rdOut) < 0.5) {
+    // Grazing internal reflection at exit: boost rim glint & keep ray moving
+    backRefl += min(room(r2), vec3(8.0)) * 0.24 * trans * open;
+    rdOut = normalize(mix(rdIn, r2, 0.28));
+  }
+
+  light += pass * (frontSpec + (1.0 - F1) * (volLight + backRefl));
+  pass *= (1.0 - F1) * (1.0 - F2 * 0.65) * trans * (1.0 - scatterProb * 0.72);
+  nextRo = pExit + rdOut * (EPS * 4.0);
+  nextRd = rdOut;
+}
+
 vec3 shadeScoop(vec3 p, vec3 n, vec3 rd, float kind) {
   float ndv = clamp(-dot(n, rd), 0.0, 1.0);
   float ndl = clamp(dot(n, SUN) * 0.72 + 0.28, 0.0, 1.0);
@@ -651,6 +1121,62 @@ vec3 shadeStraw(vec3 p, vec3 n, vec3 rd, float inside) {
   vec3 r = reflect(rd, n);
   c += vec3(0.66, 0.58, 0.49) * (0.035 + 0.48 * pow(1.0 - ndv, 5.0));
   c += vec3(1.0, 0.94, 0.85) * windowGlow(r) * 0.24;
+  return c;
+}
+
+vec3 shadePourer(vec3 p, vec3 n, vec3 rd, float matKind) {
+  if (matKind > 2.5) {
+    // Borosilicate glass barista carafe body revealing the live milk tea inside!
+    float ndv = clamp(-dot(n, rd), 0.0, 1.0);
+    float ndl = clamp(dot(n, SUN) * 0.65 + 0.35, 0.0, 1.0);
+    vec3 r = reflect(rd, n);
+    float liqWorldY = uPourer.y + 0.006 + uPourer.w * 0.024;
+    float sub = smoothstep(liqWorldY - 0.004, liqWorldY + 0.004, p.y);
+    float swirl = fbm(vec3(p.x * 75.0, p.y * 55.0 + uTea.y * 0.13, p.z * 75.0));
+    float grad = clamp((p.y - liqWorldY) / 0.068, 0.0, 1.0);
+    vec3 drinkCol = mix(uMilk.rgb, mix(uMid.rgb, uSyrup.rgb, grad * 0.65), clamp(grad * 0.85 + swirl * 0.35 - 0.15, 0.0, 1.0));
+    vec3 teaBody = drinkCol * (0.56 + 0.56 * ndl);
+    // Clear glass upper headspace above liquid line
+    vec3 glassAir = min(room(rd), vec3(8.0)) * 0.38 + vec3(0.18, 0.17, 0.16);
+    vec3 interior = mix(glassAir, teaBody, sub);
+    // Crisp borosilicate glass Fresnel & golden-hour window specular
+    float f = 0.045 + 0.78 * pow(1.0 - ndv, 4.4);
+    vec3 spec = min(room(r), vec3(15.0)) * f * 0.78;
+    float glint = pow(max(dot(r, normalize(SUN + vec3(-0.18, -0.22, 0.68))), 0.0), 82.0);
+    spec += vec3(1.0, 0.96, 0.88) * (glint * 0.95 + windowGlow(r) * 0.32);
+    return interior * (1.0 - f * 0.45) + spec;
+  }
+  if (matKind > 1.5) {
+    // Rich milk tea visible inside the tilted pitcher mouth
+    float ndv = clamp(-dot(n, rd), 0.0, 1.0);
+    float swirl = fbm(vec3(p.x * 95.0, p.y * 95.0, p.z * 95.0));
+    vec3 r = reflect(rd, n);
+    vec3 tea = mix(uMilk.rgb, uMid.rgb, 0.28 + 0.32 * swirl) * 0.92;
+    tea += min(room(r), vec3(10.0)) * (0.04 + 0.35 * pow(1.0 - ndv, 4.0));
+    return tea;
+  }
+  // Fine brushed-stainless horizontal grain for photorealistic barista pitcher metal
+  float brush = noise(vec3(p.x * 60.0, p.y * 480.0, p.z * 60.0)) - 0.5;
+  vec3 bn = normalize(n + vec3(0.0, brush * 0.06, 0.0));
+  vec3 c = shadeScoop(p, bn, rd, 0.0);
+  if (matKind > 0.5) {
+    return c * 0.28 + mix(uMilk.rgb, uMid.rgb, 0.5) * 0.12;
+  }
+  return c;
+}
+
+vec3 shadeStream(vec3 p, vec3 n, vec3 rd, float alongU) {
+  float ndv = clamp(-dot(n, rd), 0.0, 1.0);
+  float ndl = clamp(dot(n, SUN) * 0.68 + 0.32, 0.0, 1.0);
+  float flowRibbon = fbm(vec3(p.x * 110.0, p.y * 55.0 - uPourer.w * 24.0, p.z * 110.0));
+  vec3 base = mix(uMilk.rgb, uMid.rgb, 0.26 + 0.34 * flowRibbon);
+  vec3 c = base * (0.58 + 0.62 * ndl);
+  // Wet glossy specular sheath + window reflection along the pouring liquid
+  vec3 r = reflect(rd, n);
+  float f = 0.04 + 0.65 * pow(1.0 - ndv, 4.2);
+  c += min(room(r), vec3(14.0)) * f * 0.65;
+  float glint = pow(max(dot(r, normalize(SUN + vec3(-0.18, -0.22, 0.68))), 0.0), 72.0);
+  c += vec3(1.0, 0.96, 0.88) * (glint * 0.85 + windowGlow(r) * 0.24);
   return c;
 }
 
@@ -693,6 +1219,14 @@ vec3 teaNormal(vec3 p, out float foam) {
 
   // Silky micro-foam bubble ring along the glass wall & subtle central crema
   foam = smoothstep(R * 0.82, R * 0.995, r) * 0.38;
+  // Frothy splash crown right where the pouring stream plunges into the milk tea
+  if (uStream.w > 0.08) {
+    vec2 imp = p.xz - vec2(uStream.z, 0.0);
+    float dImp = length(imp);
+    float crown = exp(-pow((dImp - 0.0065) / 0.0055, 2.0)) * uStream.w;
+    foam = max(foam, crown * 0.72);
+    slope += (imp / max(dImp, 1e-4)) * sin(dImp * 680.0 - uPourer.w * 24.0) * exp(-dImp * 110.0) * uStream.w * 0.65;
+  }
   float ring = smoothstep(R * 0.64, R * 0.99, r);
   vec2 sp = rot2(p.xz, uBlend.w * 0.5);
   float patches = smoothstep(0.44, 0.72, noise(vec3(sp * 95.0, uTea.y)));
@@ -725,16 +1259,22 @@ vec4 trace(vec3 ro, vec3 rd) {
   int medium = OUTSIDE;
   bool touched = false;
 
-  for (int step = 0; step < 12; step++) {
+  for (int step = 0; step < 16; step++) {
     float t = FAR;
     int hit = NONE;
     int which = -1;
     vec4 q = vec4(0.0);
+    vec4 qMeta = vec4(0.0, 0.0, 0.0, 1.0);
+    vec3 pearlN = vec3(0.0);
     float d;
     float bore = 0.0;
     vec3 strawN = vec3(0.0);
     vec3 scoopN = vec3(0.0);
     float scoopKind = 0.0;
+    vec3 pourerN = vec3(0.0);
+    float pourerIn = 0.0;
+    vec3 streamN = vec3(0.0);
+    float streamU = 0.0;
     float iceExit = FAR;
     vec3 iceN = vec3(0.0);
 
@@ -759,10 +1299,20 @@ vec4 trace(vec3 ro, vec3 rd) {
       float scK;
       d = hitScoop(ro, rd, scN, scK);
       if (d < t) { t = d; hit = SCOOP; scoopN = scN; scoopKind = scK; }
+      vec3 prN;
+      float prIn;
+      d = hitPourer(ro, rd, prN, prIn);
+      if (d < t) { t = d; hit = POURER; pourerN = prN; pourerIn = prIn; }
+      vec3 stN;
+      float stU;
+      d = hitStream(ro, rd, stN, stU);
+      if (d < t) { t = d; hit = STREAM; streamN = stN; streamU = stU; }
     }
     if (medium == CAVITY || medium == TEA) {
-      d = disc(ro, rd, teaTop, 0.0, innerRadius(teaTop));
-      if (d < t) { t = d; hit = SURFACE; }
+      if (uPourer.w > 0.005) {
+        d = disc(ro, rd, teaTop, 0.0, innerRadius(teaTop));
+        if (d < t) { t = d; hit = SURFACE; }
+      }
       float iEx;
       vec3 iN;
       d = hitIceCubes(ro, rd, iEx, iN);
@@ -779,15 +1329,48 @@ vec4 trace(vec3 ro, vec3 rd) {
         if (medium == OUTSIDE && p.y > 0.012) continue;
         float r = pearlRadius(p);
         if (r <= 1e-5) continue;
-        vec3 scale = vec3(1.0, 1.0 / pearlSquash(p), 1.0);
-        vec3 oc = (ro - p.xyz) * scale;
-        vec3 dir = rd * scale;
-        float A = dot(dir, dir);
-        float B = dot(oc, dir);
-        float h = B * B - A * (dot(oc, oc) - r * r);
-        if (h < 0.0) continue;
-        d = (-B - sqrt(h)) / A;
-        if (d > EPS && d < t) { t = d; hit = PEARL; which = i; q = p; }
+        vec4 meta = uPearlMeta[i];
+        float kind = meta.x;
+        float sq = clamp(meta.w, 0.72, 1.26);
+        float invSqrtSq = inversesqrt(sq);
+        if (kind < 2.5) {
+          // Volume-preserving squashed sphere (Tapioca, Mango Popping, Agar)
+          vec3 scale = vec3(1.0 / invSqrtSq, 1.0 / sq, 1.0 / invSqrtSq);
+          vec3 oc = (ro - p.xyz) * scale;
+          vec3 dir = rd * scale;
+          float A = dot(dir, dir);
+          float B = dot(oc, dir);
+          float h = B * B - A * (dot(oc, oc) - r * r);
+          if (h < 0.0) continue;
+          float s = sqrt(h);
+          d = (-B - s) / A;
+          if (d > EPS && d < t) {
+            t = d;
+            hit = PEARL;
+            which = i;
+            q = p;
+            qMeta = meta;
+            vec3 hp = ro + rd * d;
+            pearlN = normalize((hp - p.xyz) * scale * scale);
+          }
+        } else {
+          // True rounded-box SDF jelly strip (Lychee = 3) or beveled cube (Coconut = 4)
+          vec3 halfSize = kind < 3.5
+            ? vec3(r * 1.18 * invSqrtSq, r * 0.64 * sq, r * 0.90 * invSqrtSq)
+            : vec3(r * 0.92 * invSqrtSq, r * 0.84 * sq, r * 0.92 * invSqrtSq);
+          float minAxis = min(halfSize.x, min(halfSize.y, halfSize.z));
+          float cornerR = kind < 3.5 ? minAxis * 0.42 : minAxis * 0.26;
+          vec3 jN;
+          d = hitRoundedJelly(ro, rd, p.xyz, halfSize, cornerR, meta.yz, jN);
+          if (d > EPS && d < t) {
+            t = d;
+            hit = PEARL;
+            which = i;
+            q = p;
+            qMeta = meta;
+            pearlN = jN;
+          }
+        }
       }
     }
 
@@ -813,12 +1396,43 @@ vec4 trace(vec3 ro, vec3 rd) {
       pass = vec3(0.0);
       break;
     }
-    if (hit == PEARL) {
-      float squash = pearlSquash(q);
-      vec3 n = normalize((p - q.xyz) * vec3(1.0, 1.0 / (squash * squash), 1.0));
-      light += pass * shadePearl(p, n, rd, which, medium == TEA ? 1.0 : 0.0);
+    if (hit == POURER) {
+      light += pass * shadePourer(p, pourerN, rd, pourerIn);
       pass = vec3(0.0);
       break;
+    }
+    if (hit == STREAM) {
+      light += pass * shadeStream(p, streamN, rd, streamU);
+      pass = vec3(0.0);
+      break;
+    }
+    if (hit == PEARL) {
+      float kind = qMeta.x;
+      if (kind < 0.5) {
+        light += pass * shadePearl(p, pearlN, rd, which, medium == TEA ? 1.0 : 0.0);
+        pass = vec3(0.0);
+        break;
+      }
+      // True dual-interface ray-traced refraction & Beer-Lambert transmission
+      vec3 nextRo;
+      vec3 nextRd;
+      traceTranslucentTopping(
+        p,
+        pearlN,
+        rd,
+        which,
+        q,
+        qMeta,
+        medium == TEA ? 1.0 : 0.0,
+        light,
+        pass,
+        nextRo,
+        nextRd
+      );
+      ro = nextRo;
+      rd = nextRd;
+      if (max(pass.r, max(pass.g, pass.b)) < 0.008) break;
+      continue;
     }
     if (hit == STRAW) {
       light += pass * shadeStraw(p, strawN, rd, bore);
