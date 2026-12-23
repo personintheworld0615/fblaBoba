@@ -30,6 +30,11 @@ class PbfFluid {
   late Uint8List _pearlSplashed;
   late Float32List pearlLocalX, pearlLocalY, pearlLocalZ;
   late Float32List pearlSlipAngle;
+  late Float32List pearlR;
+  late Float32List pearlStick;
+  late Uint8List pearlLive;
+  late math.Random _pourRng;
+  int pourCount = 0;
   double _pearlPourElapsed = double.infinity;
 
   double viscosity = 0.18;
@@ -86,6 +91,10 @@ class PbfFluid {
     pearlLocalY = Float32List(pearlCount);
     pearlLocalZ = Float32List(pearlCount);
     pearlSlipAngle = Float32List(pearlCount);
+    pearlR = Float32List(pearlCount);
+    pearlStick = Float32List(pearlCount);
+    pearlLive = Uint8List(pearlCount);
+    _pourRng = math.Random(1);
   }
 
   void reset() {
@@ -123,22 +132,21 @@ class PbfFluid {
       i++;
     }
 
-    // Place settled pearls naturally including outer ring touching the glass wall
-    // so pearls visibly press against the clear cup right on startup!
+    // Start with a regular pile. Sizes vary, and extras stay hidden.
+    pourCount = math.min(23, pearlCount);
     for (var p = 0; p < pearlCount; p++) {
-      final layer = p ~/ 12;
-      final slot = p % 12;
-      final y = CupSpace.floorY + CupSpace.pearlRadius + layer * 0.0096;
-      final wallR = CupSpace.innerRadiusAt(y) - CupSpace.pearlRadius - 0.0003;
-      double r;
-      double a;
-      if (slot < 9) {
-        a = slot * (math.pi * 2 / 9) + layer * 0.42;
-        r = wallR - (_rng.nextDouble() * 0.0018);
-      } else {
-        a = (slot - 9) * (math.pi * 2 / 3) + layer * 0.9;
-        r = wallR * 0.42;
-      }
+      pearlR[p] = 0.0068 + _rng.nextDouble() * 0.0019;
+      pearlStick[p] = _rng.nextDouble() < 0.28
+          ? 0.55 + _rng.nextDouble() * 0.4
+          : 0;
+      pearlLive[p] = p < pourCount ? 1 : 0;
+      final layer = p ~/ 11;
+      final slot = p % 11;
+      final y = CupSpace.floorY + pearlR[p] + layer * 0.0094;
+      final wallR = CupSpace.innerRadiusAt(y) - pearlR[p] - 0.0003;
+      final a =
+          slot * (math.pi * 2 / 11) + layer * 0.47 + _rng.nextDouble() * 0.2;
+      final r = wallR * (0.28 + _rng.nextDouble() * 0.70);
       pearlX[p] = math.cos(a) * r;
       pearlZ[p] = math.sin(a) * r;
       pearlY[p] = y;
@@ -161,34 +169,46 @@ class PbfFluid {
   /// inside the scoop bowl (`bowlCenterX = 0.0273`, `innerRadius = 0.0255`)
   /// and assigns each pearl a critical tilt angle (`34°..70°`) based on its
   /// position along the scoop so NO pearl falls before the ladle actually turns!
-  void beginScoopPour({required int seed}) {
+  void beginScoopPour({required int seed, int count = 23}) {
     final rng = math.Random(seed);
+    _pourRng = math.Random(seed ^ 0x51f15e);
     const bowlCenter = 0.0273;
     const bowlInner = 0.0255;
-    const pr = CupSpace.pearlRadius;
-    final maxR = bowlInner - pr - 0.0006;
+    final minCount = pearlCount < 8 ? pearlCount : 8;
+    pourCount = count.clamp(minCount, pearlCount);
 
     final lx = Float32List(pearlCount);
     final ly = Float32List(pearlCount);
     final lz = Float32List(pearlCount);
 
     for (var i = 0; i < pearlCount; i++) {
+      pearlLive[i] = i < pourCount ? 1 : 0;
+      pearlR[i] = 0.0068 + rng.nextDouble() * 0.0019;
+      pearlStick[i] = rng.nextDouble() < 0.32
+          ? 0.45 + rng.nextDouble() * 0.55
+          : 0;
+      pearlInScoop[i] = pearlLive[i];
+      if (pearlLive[i] == 0) continue;
+      final maxR = bowlInner - pearlR[i] - 0.0006;
       final a = rng.nextDouble() * math.pi * 2.0;
       final rr = math.sqrt(rng.nextDouble()) * maxR * 0.88;
       lx[i] = math.cos(a) * rr;
       lz[i] = math.sin(a) * rr;
-      ly[i] = -maxR * (0.20 + 0.65 * rng.nextDouble()) + (i / pearlCount) * 0.011;
+      ly[i] =
+          -maxR * (0.20 + 0.65 * rng.nextDouble()) + (i / pourCount) * 0.011;
     }
 
     // Relax 25 iterations inside the spherical scoop bowl so zero pearls overlap
     for (var iter = 0; iter < 25; iter++) {
       for (var i = 0; i < pearlCount; i++) {
+        if (pearlLive[i] == 0) continue;
         ly[i] -= 0.0004;
         for (var j = i + 1; j < pearlCount; j++) {
+          if (pearlLive[j] == 0) continue;
           final du = lx[j] - lx[i];
           final dv = ly[j] - ly[i];
           final dw = lz[j] - lz[i];
-          const minD = pr * 2.02;
+          final minD = (pearlR[i] + pearlR[j]) * 1.02;
           final d2 = du * du + dv * dv + dw * dw;
           if (d2 < minD * minD && d2 > 1e-12) {
             final d = math.sqrt(d2);
@@ -202,6 +222,7 @@ class PbfFluid {
             lz[j] += nw * push;
           }
         }
+        final maxR = bowlInner - pearlR[i] - 0.0006;
         if (ly[i] < 0) {
           final r3 = math.sqrt(lx[i] * lx[i] + ly[i] * ly[i] + lz[i] * lz[i]);
           if (r3 > maxR && r3 > 0) {
@@ -222,27 +243,21 @@ class PbfFluid {
       }
     }
 
-    // Sort pearls from front pouring lip (lx negative, ly high) to back (+lx)
-    final order = List<int>.generate(pearlCount, (i) => i);
-    final jitter = List<double>.generate(
-      pearlCount,
-      (_) => (rng.nextDouble() - 0.5) * 0.005,
-    );
-    order.sort((a, b) {
-      final sa = lx[a] - ly[a] * 0.45 + jitter[a];
-      final sb = lx[b] - ly[b] * 0.45 + jitter[b];
-      return sa.compareTo(sb);
-    });
+    // Shuffle the drop order so pearls do not always leave from the same side.
+    final live = [
+      for (var i = 0; i < pearlCount; i++)
+        if (pearlLive[i] == 1) i,
+    ]..shuffle(rng);
 
-    for (var rank = 0; rank < pearlCount; rank++) {
-      final idx = order[rank];
-      // Relative to pouring lip at (0, 0, 0), bowl center is at +bowlCenter!
+    for (var rank = 0; rank < live.length; rank++) {
+      final idx = live[rank];
       pearlLocalX[idx] = bowlCenter + lx[idx];
       pearlLocalY[idx] = ly[idx];
       pearlLocalZ[idx] = lz[idx];
-      // Critical slip angle: first pearl slips at 35° (0.61 rad), last at 71° (1.24 rad)!
-      final frac = pearlCount > 1 ? rank / (pearlCount - 1) : 0.0;
-      pearlSlipAngle[idx] = 0.61 + frac * 0.63 + (rng.nextDouble() - 0.5) * 0.03;
+      final frac = live.length > 1 ? rank / (live.length - 1) : 0.0;
+      // Sticky pearls cling longer, then fall later in the tilt.
+      pearlSlipAngle[idx] =
+          0.56 + frac * 0.50 + pearlStick[idx] * 0.12 + rng.nextDouble() * 0.04;
       pearlInScoop[idx] = 1;
       _pearlSplashed[idx] = 0;
       pearlDelay[idx] = 0;
@@ -267,31 +282,35 @@ class PbfFluid {
     final sy = math.sin(-cupYaw);
 
     for (var i = 0; i < pearlCount; i++) {
-      if (pearlInScoop[i] == 0) continue;
+      if (pearlInScoop[i] == 0 || pearlLive[i] == 0) continue;
 
       final crit = pearlSlipAngle[i];
-      if (scoopTilt >= crit) {
-        // Release right off the pouring lip into free-fall inside the cup!
+      if (scoopTilt >= crit || scoopTilt >= 1.28) {
+        // Leave the lip, then aim for a random spot so the pile sprinkles
+        // across the cup instead of landing in one clump.
         pearlInScoop[i] = 0;
-        final lipLocalZ = pearlLocalZ[i] * 0.55;
-        final wx = lipWorldX + 0.003 * ct;
-        final wy = lipWorldY + 0.003 * st;
-        final wz = lipWorldZ + lipLocalZ;
+        final wx = lipWorldX + 0.002 * ct;
+        final wy = lipWorldY + 0.002 * st;
+        final wz = lipWorldZ + pearlLocalZ[i] * 0.35;
 
-        // Transform world position into spinning cup-local coordinates
         pearlX[i] = wx * cy - wz * sy;
         pearlY[i] = wy;
         pearlZ[i] = wx * sy + wz * cy;
 
-        // Physical slide velocity down the tilted ladle floor (-cos tilt, -sin tilt)
-        final slideSpeed = 0.24 + (i % 5) * 0.022 + scoopAngularVel * 0.025;
-        final wvx = -ct * slideSpeed - wx * 1.6 + ((i % 7) - 3) * 0.009;
-        final wvy = -st * slideSpeed - 0.06;
-        final wvz = -wz * 1.6 + ((i % 5) - 2) * 0.011;
-
-        pearlVx[i] = wvx * cy - wvz * sy;
-        pearlVy[i] = wvy;
-        pearlVz[i] = wvx * sy + wvz * cy;
+        final landA = _pourRng.nextDouble() * math.pi * 2;
+        final landR =
+            math.sqrt(_pourRng.nextDouble()) *
+            (CupSpace.innerRadiusAt(CupSpace.fillHeight) - pearlR[i] - 0.004);
+        final landX = math.cos(landA) * landR;
+        final landZ = math.sin(landA) * landR;
+        // Aim for that spot, but sticky pearls leave slower and hang in the air.
+        final drop = math.max(0.035, pearlY[i] - CupSpace.fillHeight);
+        final g = CupSpace.gravity * (1.0 - pearlStick[i] * 0.35);
+        final tFall = math.sqrt(2 * drop / g);
+        pearlVx[i] = ((landX - pearlX[i]) / tFall).clamp(-0.55, 0.55);
+        pearlVz[i] = ((landZ - pearlZ[i]) / tFall).clamp(-0.55, 0.55);
+        pearlVy[i] =
+            -0.04 - _pourRng.nextDouble() * 0.06 * (1.0 - pearlStick[i] * 0.4);
         continue;
       }
 
@@ -416,32 +435,31 @@ class PbfFluid {
     for (var i = 0; i < pearlCount; i++) {
       if (!pearlActive(i) || pearlInScoop[i] == 1) continue;
 
-      final inLiquid = pearlY[i] <= CupSpace.fillHeight + CupSpace.pearlRadius * 0.5;
+      final inLiquid = pearlY[i] <= CupSpace.fillHeight + pearlR[i] * 0.5;
       if (!inLiquid) {
-        // Pure air free-fall under 9.81 m/s^2 gravity!
-        pearlVy[i] -= CupSpace.gravity * dt;
+        final g = CupSpace.gravity * (1.0 - pearlStick[i] * 0.35);
+        pearlVy[i] -= g * dt;
       } else {
-        // Splash coupling on first liquid entry!
-        if (_pearlSplashed[i] == 0 && pearlVy[i] < -0.10) {
+        // Splash the tea when a pearl hits, then let sticky pearls sink slower.
+        if (_pearlSplashed[i] == 0 && pearlVy[i] < -0.08) {
           _pearlSplashed[i] = 1;
           _splashFluid(pearlX[i], pearlY[i], pearlZ[i], pearlVy[i]);
-          pearlVy[i] *= 0.44;
-          pearlVx[i] *= 0.65;
-          pearlVz[i] *= 0.65;
+          pearlVy[i] *= 0.40;
+          pearlVx[i] *= 0.62;
+          pearlVz[i] *= 0.62;
         }
-        // Archimedes buoyancy in milk tea (tapioca ~1.14 g/cm^3 vs milk tea ~1.03)
         final omega = yawRate;
         pearlVx[i] += (omega * omega * pearlX[i] + 2 * omega * pearlVz[i]) * dt;
         pearlVz[i] += (omega * omega * pearlZ[i] - 2 * omega * pearlVx[i]) * dt;
-        pearlVy[i] -= CupSpace.gravity * 0.28 * dt;
+        final sink = CupSpace.gravity * (0.28 - pearlStick[i] * 0.12);
+        pearlVy[i] -= sink * dt;
 
-        // Viscous quadratic + linear tea drag
         final spd = math.sqrt(
           pearlVx[i] * pearlVx[i] +
               pearlVy[i] * pearlVy[i] +
               pearlVz[i] * pearlVz[i],
         );
-        final damp = math.exp(-(6.2 + 15.0 * spd) * dt);
+        final damp = math.exp(-(6.2 + 15.0 * spd + pearlStick[i] * 5.5) * dt);
         pearlVx[i] *= damp;
         pearlVy[i] *= damp;
         pearlVz[i] *= damp;
@@ -489,25 +507,26 @@ class PbfFluid {
   }
 
   void _splashFluid(double sx, double sy, double sz, double impactVy) {
-    const splashR2 = 0.024 * 0.024;
-    final mag = (-impactVy).clamp(0.1, 0.8);
+    const splashR2 = 0.030 * 0.030;
+    final mag = (-impactVy).clamp(0.12, 0.95);
     for (var n = 0; n < particleCount; n++) {
       final dy = py[n] - sy;
-      if (dy.abs() > 0.024) continue;
+      if (dy.abs() > 0.030) continue;
       final ddx = px[n] - sx;
       final ddz = pz[n] - sz;
       final d2 = ddx * ddx + dy * dy + ddz * ddz;
       if (d2 >= splashR2 || d2 < 1e-10) continue;
       final d = math.sqrt(d2);
-      final falloff = 1.0 - d / 0.024;
-      vx[n] += (ddx / d) * mag * falloff * 0.55;
-      vz[n] += (ddz / d) * mag * falloff * 0.55;
-      vy[n] += mag * falloff * 0.35;
+      final falloff = 1.0 - d / 0.030;
+      vx[n] += (ddx / d) * mag * falloff * 0.72;
+      vz[n] += (ddz / d) * mag * falloff * 0.72;
+      vy[n] += mag * falloff * 0.48;
     }
   }
 
   bool pearlActive(int i) =>
-      !_pearlPourElapsed.isFinite || _pearlPourElapsed >= pearlDelay[i];
+      pearlLive[i] == 1 &&
+      (!_pearlPourElapsed.isFinite || _pearlPourElapsed >= pearlDelay[i]);
 
   /// Legacy deterministic staggered pour above the drink (used by unit tests).
   void pourPearls({required int seed}) {
@@ -525,6 +544,9 @@ class PbfFluid {
       pearlVz[i] = (rng.nextDouble() - 0.5) * 0.055;
       pearlDelay[i] = rank * 0.028 + rng.nextDouble() * 0.015;
       pearlInScoop[i] = 0;
+      pearlLive[i] = 1;
+      pearlR[i] = CupSpace.pearlRadius;
+      pearlStick[i] = 0;
       _pearlSplashed[i] = 0;
     }
     _pearlPourElapsed = 0;
@@ -565,7 +587,7 @@ class PbfFluid {
   }
 
   void _collidePearl(int i, {required bool applyDamping}) {
-    final r = CupSpace.pearlRadius;
+    final r = pearlR[i];
     if (pearlY[i] < CupSpace.floorY + r) {
       pearlY[i] = CupSpace.floorY + r;
       if (applyDamping) {
@@ -600,7 +622,7 @@ class PbfFluid {
     final ddy = pearlY[j] - pearlY[i];
     final ddz = pearlZ[j] - pearlZ[i];
     final dist = math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
-    final minDist = CupSpace.pearlRadius * 2;
+    final minDist = pearlR[i] + pearlR[j];
     if (dist < 1e-8 || dist >= minDist) return;
     final overlap = minDist - dist;
     final nx = ddx / dist;

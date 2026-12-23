@@ -3,14 +3,16 @@ import 'dart:ui' as ui;
 
 import 'package:fbla/fluid/drinks.dart';
 import 'package:fbla/hybrid/physics_cup.dart';
-import 'package:fbla/two_d/glass_cup.dart';
+import 'package:fbla/cup/glass_cup.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('draws the physics cup with the sharp glass look', (tester) async {
+  testWidgets('draws the physics cup with the sharp glass look', (
+    tester,
+  ) async {
     await tester.runAsync(() async {
       final assets = await CupAssets.load();
       final shader = assets.program.fragmentShader();
@@ -27,7 +29,6 @@ void main() {
           assets: assets,
           shader: shader,
           shot: cup.shot(),
-          teaFill: 0.78,
           drink: PhysicsCup.lookFor(drink),
           straw: straw,
           pixelRatio: 1.5,
@@ -56,9 +57,15 @@ void main() {
       }
       await save('pour');
 
+      for (var i = 0; i < 28; i++) {
+        cup.step(1 / 60);
+      }
+      await save('sprinkle');
+
       for (var i = 0; i < 90; i++) {
         cup.step(1 / 60);
       }
+      await save('settled');
       drink = drinks[1];
       cup.setDrink(drink);
       await save('taro');

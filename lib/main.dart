@@ -6,7 +6,8 @@ import 'package:flutter/services.dart';
 
 import 'fluid/drinks.dart';
 import 'hybrid/physics_cup.dart';
-import 'two_d/glass_cup.dart';
+import 'cup/geom.dart';
+import 'cup/glass_cup.dart';
 
 const _cream = Color(0xFFFFF9F0);
 const _creamCard = Color(0xF2FFF8EE);
@@ -14,6 +15,7 @@ const _creamDeep = Color(0xFFEDE0CC);
 const _ink = Color(0xFF281D15);
 const _inkSoft = Color(0xFF6B5746);
 const _woodDark = Color(0xFF4A2C17);
+const _teaAmber = Color(0xFFD4883A);
 
 void main() {
   runApp(const BobaCupApp());
@@ -97,10 +99,11 @@ class _BobaCupPageState extends State<BobaCupPage>
   }
 
   void _onTick(Duration elapsed) {
-    final dt = (_lastElapsed == Duration.zero
-            ? 1 / 60
-            : (elapsed - _lastElapsed).inMicroseconds / 1e6)
-        .clamp(0.0, 1 / 24);
+    final dt =
+        (_lastElapsed == Duration.zero
+                ? 1 / 60
+                : (elapsed - _lastElapsed).inMicroseconds / 1e6)
+            .clamp(0.0, 1 / 24);
     _lastElapsed = elapsed;
     final wasScooping = cup.scooping;
     cup.step(dt);
@@ -123,6 +126,11 @@ class _BobaCupPageState extends State<BobaCupPage>
     HapticFeedback.selectionClick();
     setState(() => drinkIndex = index);
     cup.setDrink(drinks[index]);
+  }
+
+  void _selectAmount(BobaAmount amount) {
+    HapticFeedback.selectionClick();
+    setState(() => cup.amount = amount);
   }
 
   void _onDragSpin(DragUpdateDetails details) {
@@ -153,7 +161,6 @@ class _BobaCupPageState extends State<BobaCupPage>
                             assets: assets,
                             shader: shader,
                             shot: cup.shot(),
-                            teaFill: 0.78,
                             drink: PhysicsCup.lookFor(drink),
                             straw: straw,
                             pixelRatio: MediaQuery.devicePixelRatioOf(context),
@@ -184,8 +191,8 @@ class _BobaCupPageState extends State<BobaCupPage>
                   subtitle: _loadError != null
                       ? 'The cup could not load.'
                       : (ready
-                          ? 'Drag cup to spin • Scoop fresh pearls'
-                          : 'Brewing drink…'),
+                            ? 'Drag cup to spin • Scoop fresh pearls'
+                            : 'Brewing drink…'),
                 ),
               ),
             ),
@@ -225,11 +232,17 @@ class _BobaCupPageState extends State<BobaCupPage>
                               ),
                             ),
                             const SizedBox(height: 10),
+                            _AmountSelector(
+                              amount: cup.amount,
+                              onChanged: cup.scooping ? null : _selectAmount,
+                            ),
+                            const SizedBox(height: 10),
                             SizedBox(
                               width: double.infinity,
                               child: FilledButton.icon(
-                                onPressed:
-                                    ready && !cup.scooping ? _startPour : null,
+                                onPressed: ready && !cup.scooping
+                                    ? _startPour
+                                    : null,
                                 style: FilledButton.styleFrom(
                                   backgroundColor: _woodDark,
                                   foregroundColor: _cream,
@@ -319,6 +332,68 @@ class _HeaderBadge extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _AmountSelector extends StatelessWidget {
+  const _AmountSelector({required this.amount, required this.onChanged});
+
+  final BobaAmount amount;
+  final ValueChanged<BobaAmount>? onChanged;
+
+  static const _labels = {
+    BobaAmount.few: 'Light',
+    BobaAmount.some: 'Regular',
+    BobaAmount.lots: 'Extra',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 42,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF4E9D8),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: _creamDeep),
+      ),
+      child: Row(
+        children: [
+          for (final item in BobaAmount.values)
+            Expanded(
+              child: GestureDetector(
+                onTap: onChanged == null ? null : () => onChanged!(item),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOut,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: item == amount ? _teaAmber : Colors.transparent,
+                    borderRadius: BorderRadius.circular(13),
+                    boxShadow: item == amount
+                        ? const [
+                            BoxShadow(
+                              color: Color(0x283A2210),
+                              blurRadius: 6,
+                              offset: Offset(0, 2),
+                            ),
+                          ]
+                        : null,
+                  ),
+                  child: Text(
+                    _labels[item]!,
+                    style: TextStyle(
+                      color: item == amount ? _cream : _ink,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

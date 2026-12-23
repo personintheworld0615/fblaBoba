@@ -1,5 +1,5 @@
 name: fbla
-description: "A new Flutter project."
+description: "A shop-counter boba cup with splash physics and a sharp glass look."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -34,8 +34,6 @@ dependencies:
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
-  flutter_scene: ^0.25.1
-  vector_math: ^2.4.4
 
 dev_dependencies:
   flutter_test:
@@ -58,25 +56,9 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   assets:
-    - assets/models/
-    - assets/two_d/
-    - assets/three_d_counter.png
-    - assets/three_d_room.hdr
-    - flutter_scene_generated/
-    - path: flutter_scene_generated/metal_ios/
-      platforms:
-        - ios
-    - path: flutter_scene_generated/metal_desktop/
-      platforms:
-        - macos
-    - path: flutter_scene_generated/opengl_es_vulkan/
-      platforms:
-        - android
-        - linux
-        - windows
-    - path: flutter_scene_generated/opengl_es/
-      platforms:
-        - web
+    - assets/counter_plate.jpg
+    - assets/counter_plate_mobile.jpg
+    - assets/room_reflection.png
   uses-material-design: true
   shaders:
     - shaders/glass_cup.frag

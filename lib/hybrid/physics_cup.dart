@@ -3,9 +3,8 @@ import 'dart:math' as math;
 import '../fluid/cup_space.dart';
 import '../fluid/drinks.dart';
 import '../fluid/pbf_fluid.dart';
-import '../fluid/scoop_rig.dart';
-import '../two_d/glass_cup.dart';
-import '../two_d/pearl_sim.dart';
+import '../cup/geom.dart';
+import '../cup/glass_cup.dart';
 
 /// Runs the splash physics, then packs a frame for the sharp cup drawing.
 class PhysicsCup {
@@ -23,6 +22,7 @@ class PhysicsCup {
   double pourTime = -1;
   double strawLift = 0;
   int stripeSeed = 17;
+  BobaAmount amount = BobaAmount.some;
 
   double _lipX = 0;
   double _lipY = 0;
@@ -31,6 +31,9 @@ class PhysicsCup {
   double _sincePoured = 0;
 
   bool get scooping => pourTime >= 0;
+
+  static const double bowlInnerRadius = 0.0255;
+  static const double bowlOuterRadius = 0.0273;
 
   static MilkTea lookFor(BobaDrink drink) {
     return switch (drink.id) {
@@ -60,7 +63,16 @@ class PhysicsCup {
   void startPour() {
     if (scooping) return;
     stripeSeed = DateTime.now().microsecondsSinceEpoch & 0x7fffffff;
-    fluid.beginScoopPour(seed: stripeSeed);
+    final jitter = math.Random(stripeSeed).nextInt(5) - 2;
+    final base = switch (amount) {
+      BobaAmount.few => 13,
+      BobaAmount.some => 23,
+      BobaAmount.lots => 34,
+    };
+    fluid.beginScoopPour(
+      seed: stripeSeed,
+      count: (base + jitter).clamp(8, fluid.pearlCount),
+    );
     pourTime = 0;
     _sincePoured = 0;
     strawLift = 0;
@@ -110,7 +122,7 @@ class PhysicsCup {
           x: x,
           y: toDrawY(fluid.pearlY[i]),
           z: z,
-          radius: 0.0068,
+          radius: fluid.pearlR[i],
           inScoop: inScoop,
         ),
       );
@@ -135,7 +147,7 @@ class PhysicsCup {
             x: fluid.pearlX[i],
             y: toDrawY(fluid.pearlY[i]),
             z: fluid.pearlZ[i],
-            radius: 0.0068,
+            radius: fluid.pearlR[i],
           ),
     ];
   }
@@ -159,15 +171,16 @@ class PhysicsCup {
       strawLift = math.min(1.0, strawLift + dt * 5.2);
     }
 
-    const approachDur = 0.30;
-    const tiltEnd = 0.96;
-    const retreatEnd = 1.34;
+    const approachDur = 0.32;
+    const tiltEnd = 1.22;
+    const retreatEnd = 1.64;
+    const bowl = bowlOuterRadius;
 
     double angVel;
     if (pourTime < approachDur) {
       final t = _easeOut(pourTime / approachDur);
       _lipX = 0.115 - 0.111 * t;
-      _lipY = 0.186 - 0.027 * t;
+      _lipY = 0.204 - 0.022 * t;
       _lipZ = 0.004;
       _tilt = -0.18 + 0.24 * t;
       angVel = 0.4;
@@ -177,16 +190,17 @@ class PhysicsCup {
         1.0,
       );
       final t = _easeInOut(raw);
-      final shake = math.sin(raw * math.pi) * math.sin(raw * 22.0) * 0.0014;
-      _lipX = 0.004 - 0.008 * t;
-      _lipY = 0.159 - 0.003 * t + shake;
-      _lipZ = 0.004;
+      final shake = math.sin(raw * math.pi) * math.sin(raw * 22.0) * 0.0012;
       _tilt = 0.06 + 1.26 * t;
-      angVel = 1.9;
+      _lipX = 0.004 - 0.008 * t;
+      // Keep the bowl hovering above the rim, same clearance as the 2D scoop.
+      _lipY = 0.184 - bowl * math.sin(_tilt) + shake;
+      _lipZ = 0.004;
+      angVel = 1.35;
     } else if (pourTime < retreatEnd) {
       final t = _easeIn((pourTime - tiltEnd) / (retreatEnd - tiltEnd));
       _lipX = -0.004 + 0.145 * t;
-      _lipY = 0.156 + 0.055 * t;
+      _lipY = 0.158 + 0.062 * t;
       _lipZ = 0.004;
       _tilt = 1.32 - 0.85 * t;
       angVel = 0.0;
@@ -212,7 +226,7 @@ class PhysicsCup {
     }
     final ct = math.cos(_tilt);
     final st = math.sin(_tilt);
-    const bowl = ScoopRig.bowlOuterRadius;
+    const bowl = bowlOuterRadius;
     final cx = _lipX + bowl * ct;
     final cy = toDrawY(_lipY + bowl * st);
     final cz = _lipZ;
@@ -220,11 +234,11 @@ class PhysicsCup {
       cx,
       cy,
       cz,
-      ScoopRig.bowlInnerRadius,
+      bowlInnerRadius,
       ct,
       -st,
       0,
-      ScoopRig.bowlOuterRadius,
+      bowlOuterRadius,
       -st,
       -ct,
       0,
@@ -236,7 +250,7 @@ class PhysicsCup {
     final tea = _teaHeight();
     for (var i = 0; i < fluid.pearlCount; i++) {
       if (!fluid.pearlActive(i) || fluid.pearlInScoop[i] == 1) continue;
-      final inTea = fluid.pearlY[i] <= tea + CupSpace.pearlRadius * 0.4;
+      final inTea = fluid.pearlY[i] <= tea + fluid.pearlR[i] * 0.4;
       if (inTea && !_splashed[i] && fluid.pearlVy[i] < -0.04) {
         _splashed[i] = true;
         if (ripples.length >= 8) ripples.removeAt(0);
@@ -245,7 +259,7 @@ class PhysicsCup {
             x: fluid.pearlX[i],
             z: fluid.pearlZ[i],
             y: toDrawY(tea),
-            strength: (-fluid.pearlVy[i]).clamp(0.08, 0.36),
+            strength: (-fluid.pearlVy[i]).clamp(0.12, 0.48),
           ),
         );
       } else if (inTea) {
