@@ -46,6 +46,7 @@ class PbfFluid {
 
   double viscosity = 0.18;
   double yawRate = 0.24;
+  double liquidSurfaceY = CupSpace.fillHeight;
   double _accum = 0;
 
   static const double _h = 0.0135;
@@ -325,56 +326,76 @@ class PbfFluid {
     required double scoopAngularVel,
     required double cupYaw,
   }) {
-    final ct = math.cos(scoopTilt);
-    final st = math.sin(scoopTilt);
+    const bowlCenter = 0.0273;
+    const bowlInner = 0.0255;
+    const handlePitch = 0.08;
+    final cp = math.cos(handlePitch);
+    final sp = math.sin(handlePitch);
+    final cr = math.cos(scoopTilt);
+    final sr = math.sin(scoopTilt);
     final cy = math.cos(-cupYaw);
     final sy = math.sin(-cupYaw);
+
+    // Orthonormal bowl frame in CupSpace (Y-up) rolling sideways around U:
+    // U  = (cp, sp, 0)
+    // V0 = (-sp, cp, 0)   -> rolls toward +Z: V = V0 * cr + Z * sr
+    // S0 = (0, 0, 1)      -> rolls toward -V0: S = -V0 * sr + Z * cr
+    final vx = -sp * cr;
+    final vy = cp * cr;
+    final vz = sr;
+    final sx = sp * sr;
+    final syAxis = -cp * sr;
+    final sz = cr;
 
     for (var i = 0; i < pearlCount; i++) {
       if (pearlInScoop[i] == 0 || pearlLive[i] == 0) continue;
 
       final crit = pearlSlipAngle[i];
-      if (scoopTilt >= crit || scoopTilt >= 1.28) {
-        // Leave the lip, then aim for a random spot so the pile sprinkles
-        // across the cup instead of landing in one clump.
-        pearlInScoop[i] = 0;
-        final wx = lipWorldX + 0.002 * ct;
-        final wy = lipWorldY + 0.002 * st;
-        final wz = lipWorldZ + pearlLocalZ[i] * 0.35;
+      // Local offset from bowl center C
+      final baseLx = pearlLocalX[i] - bowlCenter;
+      final baseLy = pearlLocalY[i];
+      final baseLz = pearlLocalZ[i];
 
+      // Smoothly roll sideways toward the +Z pouring rim as roll nears crit.
+      final lead = ((scoopTilt - (crit - 0.30)) / 0.30).clamp(0.0, 1.0);
+      final slide = lead * lead * (3.0 - 2.0 * lead);
+      final lx = baseLx * (1.0 - 0.45 * slide);
+      final ly = baseLy + (0.0015 - baseLy) * slide;
+      final lz = baseLz + ((bowlInner - pearlR[i]) * 0.90 - baseLz) * slide;
+
+      final rx = cp * lx + vx * ly + sx * lz;
+      final ry = sp * lx + vy * ly + syAxis * lz;
+      final rz = vz * ly + sz * lz;
+
+      final wx = lipWorldX + rx;
+      final wy = lipWorldY + ry;
+      final wz = lipWorldZ + rz;
+
+      if (scoopTilt >= crit || scoopTilt >= 1.38) {
+        // Release from the pearl's actual world position on the side rim.
+        // Inherit the sideways roll velocity (omega x r, omega = U * angVel)
+        // plus natural roll off the tilted bowl.
+        pearlInScoop[i] = 0;
         pearlX[i] = wx * cy - wz * sy;
         pearlY[i] = wy;
         pearlZ[i] = wx * sy + wz * cy;
 
-        final landA = _pourRng.nextDouble() * math.pi * 2;
-        final landR =
-            math.sqrt(_pourRng.nextDouble()) *
-            (CupSpace.innerRadiusAt(CupSpace.fillHeight) - pearlR[i] - 0.004);
-        final landX = math.cos(landA) * landR;
-        final landZ = math.sin(landA) * landR;
-        // Aim for that spot, but sticky pearls leave slower and hang in the air.
-        final drop = math.max(0.035, pearlY[i] - CupSpace.fillHeight);
-        final g = CupSpace.gravity * (1.0 - pearlStick[i] * 0.35);
-        final tFall = math.sqrt(2 * drop / g);
-        pearlVx[i] = ((landX - pearlX[i]) / tFall).clamp(-0.55, 0.55);
-        pearlVz[i] = ((landZ - pearlZ[i]) / tFall).clamp(-0.55, 0.55);
-        pearlVy[i] =
-            -0.04 - _pourRng.nextDouble() * 0.06 * (1.0 - pearlStick[i] * 0.4);
+        final tangVx = scoopAngularVel * (-sp * rz);
+        final tangVy = scoopAngularVel * (cp * rz);
+        final tangVz = scoopAngularVel * (sp * rx - cp * ry);
+        final rollSpeed = 0.06 + 0.06 * _pourRng.nextDouble();
+        final worldVx =
+            tangVx + sx * rollSpeed + (_pourRng.nextDouble() - 0.5) * 0.04;
+        final worldVy =
+            tangVy + syAxis * rollSpeed - 0.025 * _pourRng.nextDouble();
+        final worldVz =
+            tangVz + sz * rollSpeed * 0.5 + (_pourRng.nextDouble() - 0.5) * 0.03;
+
+        pearlVx[i] = worldVx * cy - worldVz * sy;
+        pearlVy[i] = worldVy;
+        pearlVz[i] = worldVx * sy + worldVz * cy;
         continue;
       }
-
-      // Within 16° (0.28 rad) of critical slip angle, smoothly roll down the
-      // inner curve of the tilted bowl toward the pouring lip (0.003, 0.002).
-      final lead = ((scoopTilt - (crit - 0.28)) / 0.28).clamp(0.0, 1.0);
-      final slide = lead * lead * (3.0 - 2.0 * lead);
-      final lx = pearlLocalX[i] + (0.004 - pearlLocalX[i]) * slide;
-      final ly = pearlLocalY[i] + (0.002 - pearlLocalY[i]) * slide;
-      final lz = pearlLocalZ[i] * (1.0 - 0.42 * slide);
-
-      // Rotate by +scoopTilt around +Z and translate by lipWorld
-      final wx = lipWorldX + lx * ct - ly * st;
-      final wy = lipWorldY + lx * st + ly * ct;
-      final wz = lipWorldZ + lz;
 
       pearlX[i] = wx * cy - wz * sy;
       pearlY[i] = wy;
@@ -479,9 +500,104 @@ class PbfFluid {
     velY[i] -= CupSpace.gravity * dt;
   }
 
+  /// Traces each active boba pearl's ballistic trajectory forward over a short
+  /// horizon and replans velocities when a future collision (kinematic
+  /// interception) with the cup wall/rim or another pearl is predicted.
+  void _planPearlTrajectories() {
+    const horizon = 0.075;
+    const steps = 4;
+    const dtPred = horizon / steps;
+
+    for (var i = 0; i < pearlCount; i++) {
+      if (!pearlActive(i) || pearlInScoop[i] == 1) continue;
+      final speed2 =
+          pearlVx[i] * pearlVx[i] +
+          pearlVy[i] * pearlVy[i] +
+          pearlVz[i] * pearlVz[i];
+      if (speed2 < 0.0016 && pearlY[i] <= liquidSurfaceY) continue;
+
+      final gI = pearlY[i] > liquidSurfaceY
+          ? CupSpace.gravity
+          : CupSpace.gravity * 0.25;
+
+      // 1. Predict interception with the cup rim / inner wall and steer inward.
+      for (var k = 1; k <= steps; k++) {
+        final t = k * dtPred;
+        final pxI = pearlX[i] + pearlVx[i] * t;
+        final pyI = pearlY[i] + pearlVy[i] * t - 0.5 * gI * t * t;
+        final pzI = pearlZ[i] + pearlVz[i] * t;
+
+        if (pyI <= CupSpace.rimY + pearlR[i] && pyI >= CupSpace.floorY) {
+          final maxR = CupSpace.innerRadiusAt(pyI) - pearlR[i];
+          final rad = math.sqrt(pxI * pxI + pzI * pzI);
+          if (rad > maxR && rad > 1e-6) {
+            final nx = pxI / rad;
+            final nz = pzI / rad;
+            final vn = pearlVx[i] * nx + pearlVz[i] * nz;
+            if (vn > 0) {
+              final urgency = 1.0 - (t / (horizon + 0.015));
+              final steer = (1.15 * vn) * urgency;
+              pearlVx[i] -= steer * nx;
+              pearlVz[i] -= steer * nz;
+            }
+            break;
+          }
+        }
+      }
+
+      // 2. Kinematic interception with other active pearls' predicted paths.
+      for (var j = i + 1; j < pearlCount; j++) {
+        if (!pearlActive(j) || pearlInScoop[j] == 1) continue;
+        final gJ = pearlY[j] > liquidSurfaceY
+            ? CupSpace.gravity
+            : CupSpace.gravity * 0.25;
+        final minDist = (pearlR[i] + pearlR[j]) * 1.06;
+
+        for (var k = 1; k <= steps; k++) {
+          final t = k * dtPred;
+          final pxI = pearlX[i] + pearlVx[i] * t;
+          final pyI = pearlY[i] + pearlVy[i] * t - 0.5 * gI * t * t;
+          final pzI = pearlZ[i] + pearlVz[i] * t;
+
+          final pxJ = pearlX[j] + pearlVx[j] * t;
+          final pyJ = pearlY[j] + pearlVy[j] * t - 0.5 * gJ * t * t;
+          final pzJ = pearlZ[j] + pearlVz[j] * t;
+
+          final dx = pxJ - pxI;
+          final dy = pyJ - pyI;
+          final dz = pzJ - pzI;
+          final d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 >= minDist * minDist || d2 < 1e-10) continue;
+
+          final d = math.sqrt(d2);
+          final nx = dx / d;
+          final ny = dy / d;
+          final nz = dz / d;
+          final rvx = pearlVx[j] - pearlVx[i];
+          final rvy = pearlVy[j] - pearlVy[i];
+          final rvz = pearlVz[j] - pearlVz[i];
+          final vn = rvx * nx + rvy * ny + rvz * nz;
+          if (vn >= 0) continue;
+
+          // Replan both trajectories along the predicted collision normal.
+          final urgency = (1.0 - t / (horizon + 0.02)).clamp(0.15, 1.0);
+          final imp = -0.45 * vn * urgency;
+          pearlVx[i] -= imp * nx;
+          pearlVy[i] -= imp * ny;
+          pearlVz[i] -= imp * nz;
+          pearlVx[j] += imp * nx;
+          pearlVy[j] += imp * ny;
+          pearlVz[j] += imp * nz;
+          break;
+        }
+      }
+    }
+  }
+
   void _stepPearls(double dt) {
     _clock += dt;
     if (_pearlPourElapsed.isFinite) _pearlPourElapsed += dt;
+    _planPearlTrajectories();
     for (var i = 0; i < pearlCount; i++) {
       if (!pearlActive(i) || pearlInScoop[i] == 1) continue;
 
@@ -502,10 +618,11 @@ class PbfFluid {
         pearlSquash[i] += (1.0 - pearlSquash[i]) * math.min(1.0, 9.5 * dt);
       }
 
-      final inLiquid = pearlY[i] <= CupSpace.fillHeight + pearlR[i] * 0.5;
+      final inLiquid =
+          liquidSurfaceY > CupSpace.floorY + 0.004 &&
+          pearlY[i] <= liquidSurfaceY + pearlR[i] * 0.5;
       if (!inLiquid) {
-        final g = CupSpace.gravity * (1.0 - pearlStick[i] * 0.35);
-        pearlVy[i] -= g * dt;
+        pearlVy[i] -= CupSpace.gravity * dt;
         if (isJelly) {
           pearlYaw[i] += pearlYawVel[i] * dt;
           pearlTilt[i] += pearlTiltVel[i] * dt;

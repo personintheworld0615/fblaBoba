@@ -444,18 +444,43 @@ float hitPourer(vec3 ro, vec3 rd, out vec3 n, out float matKind) {
     }
   }
 
-  // Smoothly curved 5-segment barista ribbon C-handle on the right (+x) side
-  vec3 hPts[6];
-  hPts[0] = vec3(0.026, 0.010, 0.0);
-  hPts[1] = vec3(0.044, 0.011, 0.0);
-  hPts[2] = vec3(0.053, 0.025, 0.0);
-  hPts[3] = vec3(0.054, 0.047, 0.0);
-  hPts[4] = vec3(0.047, 0.065, 0.0);
-  hPts[5] = vec3(0.034, 0.072, 0.0);
-  for (int i = 0; i < 5; i++) {
-    vec3 hn;
-    d = hitCapsule(lp, ld, hPts[i], hPts[i + 1], 0.0033, hn);
-    if (d < best) { best = d; bestN = hn; bestMat = 0.0; }
+  // Smoothly curved circular-arc barista C-handle on the right (+x) side
+  vec3 hMin = vec3(0.024, 0.003, -0.004);
+  vec3 hMax = vec3(0.059, 0.077,  0.004);
+  vec3 safeLd = vec3(
+    abs(ld.x) < 1e-7 ? 1e-7 : ld.x,
+    abs(ld.y) < 1e-7 ? 1e-7 : ld.y,
+    abs(ld.z) < 1e-7 ? 1e-7 : ld.z
+  );
+  vec3 ht0 = (hMin - lp) / safeLd;
+  vec3 ht1 = (hMax - lp) / safeLd;
+  vec3 htSmall = min(ht0, ht1);
+  vec3 htBig   = max(ht0, ht1);
+  float htNear = max(max(htSmall.x, htSmall.y), htSmall.z);
+  float htFar  = min(min(htBig.x, htBig.y), htBig.z);
+  if (htFar > max(htNear, EPS) && htNear < best) {
+    const vec3 hCenter = vec3(0.022, 0.040, 0.0);
+    const float hMajor = 0.0325;
+    const float hMinor = 0.0033;
+    float t = max(htNear, EPS);
+    float tEnd = min(htFar, best);
+    for (int i = 0; i < 32; i++) {
+      vec3 hp = lp + ld * t;
+      vec3 q = hp - hCenter;
+      float dTorus = length(vec2(length(q.xy) - hMajor, q.z)) - hMinor;
+      float rWall = rTop + kp * hp.y;
+      float dClip = ((rWall - 0.0003) - length(hp.xz)) / 1.01;
+      float dHandle = max(dTorus, dClip);
+      if (dHandle < 1e-5) {
+        best = t;
+        vec2 dirXY = normalize(q.xy);
+        bestN = normalize(q - vec3(dirXY * hMajor, 0.0));
+        bestMat = 0.0;
+        break;
+      }
+      t += dHandle;
+      if (t >= tEnd) break;
+    }
   }
 
   if (best < FAR) {

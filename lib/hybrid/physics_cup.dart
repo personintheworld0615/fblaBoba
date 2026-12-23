@@ -166,13 +166,16 @@ class PhysicsCup {
       _streamSplash = 0.0;
     }
     if (scoopPreview) {
-      _lipX = 0.018;
-      _lipY = 0.192 + math.sin(_hoverClock * 2.4) * 0.0020;
-      _lipZ = 0.004;
+      const p = 0.08;
       _tilt = 0.14;
+      final cx = 0.045;
+      final cy = 0.194 + math.sin(_hoverClock * 2.4) * 0.0020;
+      _lipX = cx - bowlOuterRadius * math.cos(p);
+      _lipY = cy - bowlOuterRadius * math.sin(p);
+      _lipZ = 0.004;
       fluid.updateScoopPearls(
-        lipWorldX: _lipX,
-        lipWorldY: _lipY,
+        lipWorldX: cx,
+        lipWorldY: cy,
         lipWorldZ: _lipZ,
         scoopTilt: _tilt,
         scoopAngularVel: 0.0,
@@ -304,6 +307,9 @@ class PhysicsCup {
     cupYaw += yawRate * step;
 
     _syncToolPreviews();
+    fluid.liquidSurfaceY = fillLevel <= 0.001
+        ? CupSpace.floorY
+        : CupSpace.floorY + (CupGeom.floorY - _currentTeaDrawY());
     _stepDrinkPour(step);
     _stepScoop(step);
     fluid.step(step);
@@ -535,41 +541,45 @@ class PhysicsCup {
       strawLift = math.min(1.0, strawLift + dt * 5.2);
     }
 
-    const approachDur = 0.32;
-    const tiltEnd = 1.22;
-    const retreatEnd = 1.64;
+    const approachDur = 0.30;
+    const tiltEnd = 1.20;
+    const retreatEnd = 1.62;
     const bowl = bowlOuterRadius;
+    const handlePitch = 0.08;
+    final cp = math.cos(handlePitch);
+    final sp = math.sin(handlePitch);
 
-    double angVel;
+    double cx, cy, cz, angVel;
     if (pourTime < approachDur) {
       final t = _easeOut(pourTime / approachDur);
-      final startX = _scoopFromPreview ? 0.018 : 0.115;
-      final startY = _scoopFromPreview ? 0.192 : 0.204;
-      final startTilt = _scoopFromPreview ? 0.14 : -0.18;
-      _lipX = startX + (0.004 - startX) * t;
-      _lipY = startY + (0.182 - startY) * t;
-      _lipZ = 0.004;
-      _tilt = startTilt + (0.06 - startTilt) * t;
-      angVel = 0.4;
+      final startX = _scoopFromPreview ? 0.045 : 0.125;
+      final startY = _scoopFromPreview ? 0.194 : 0.198;
+      final startZ = _scoopFromPreview ? 0.004 : 0.008;
+      final startRoll = _scoopFromPreview ? 0.14 : 0.05;
+      cx = startX + (0.004 - startX) * t;
+      cy = startY + (0.176 - startY) * t;
+      cz = startZ + (-0.006 - startZ) * t;
+      _tilt = startRoll + (0.14 - startRoll) * t;
+      angVel = 0.3;
     } else if (pourTime < tiltEnd) {
       final raw = ((pourTime - approachDur) / (tiltEnd - approachDur)).clamp(
         0.0,
         1.0,
       );
       final t = _easeInOut(raw);
-      final shake = math.sin(raw * math.pi) * math.sin(raw * 22.0) * 0.0012;
-      _tilt = 0.06 + 1.26 * t;
-      _lipX = 0.004 - 0.008 * t;
-      // Keep the bowl hovering above the rim, same clearance as the 2D scoop.
-      _lipY = 0.184 - bowl * math.sin(_tilt) + shake;
-      _lipZ = 0.004;
-      angVel = 1.35;
+      final shake = math.sin(raw * math.pi) * math.sin(raw * 22.0) * 0.0010;
+      // Roll sideways around the handle axis without lifting the scoop up.
+      cx = 0.004;
+      cy = 0.176 - 0.004 * t + shake;
+      cz = -0.006;
+      _tilt = 0.14 + 1.32 * t;
+      angVel = 1.45;
     } else if (pourTime < retreatEnd) {
       final t = _easeIn((pourTime - tiltEnd) / (retreatEnd - tiltEnd));
-      _lipX = -0.004 + 0.145 * t;
-      _lipY = 0.158 + 0.062 * t;
-      _lipZ = 0.004;
-      _tilt = 1.32 - 0.85 * t;
+      cx = 0.004 + 0.145 * t;
+      cy = 0.172 + 0.050 * t;
+      cz = -0.006 + 0.012 * t;
+      _tilt = 1.46 - 0.95 * t;
       angVel = 0.0;
     } else {
       pourTime = -1;
@@ -577,10 +587,14 @@ class PhysicsCup {
       return;
     }
 
+    _lipX = cx - bowl * cp;
+    _lipY = cy - bowl * sp;
+    _lipZ = cz;
+
     fluid.updateScoopPearls(
-      lipWorldX: _lipX,
-      lipWorldY: _lipY,
-      lipWorldZ: _lipZ,
+      lipWorldX: cx,
+      lipWorldY: cy,
+      lipWorldZ: cz,
       scoopTilt: _tilt,
       scoopAngularVel: angVel,
       cupYaw: cupYaw,
@@ -591,24 +605,27 @@ class PhysicsCup {
     if (!scooping && !scoopPreview) {
       return const [0, -0.1, 0, 0.0285, 1, 0, 0, 0.0301, 0, -1, 0, 0];
     }
-    final ct = math.cos(_tilt);
-    final st = math.sin(_tilt);
+    const handlePitch = 0.08;
+    final cp = math.cos(handlePitch);
+    final sp = math.sin(handlePitch);
+    final cr = math.cos(_tilt);
+    final sr = math.sin(_tilt);
     const bowl = bowlOuterRadius;
-    final cx = _lipX + bowl * ct;
-    final cy = toDrawY(_lipY + bowl * st);
+    final cx = _lipX + bowl * cp;
+    final cy = toDrawY(_lipY + bowl * sp);
     final cz = _lipZ;
     return [
       cx,
       cy,
       cz,
       bowlInnerRadius,
-      ct,
-      -st,
+      cp,
+      -sp,
       0,
       bowlOuterRadius,
-      -st,
-      -ct,
-      0,
+      -sp * cr,
+      -cp * cr,
+      sr,
       1,
     ];
   }
