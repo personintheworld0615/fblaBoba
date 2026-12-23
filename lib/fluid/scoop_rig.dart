@@ -161,9 +161,9 @@ class ScoopRig {
           if (_inDrainageHole(mx, my, mz, rad)) continue;
 
           if (shell == 0) {
-            idx.addAll([a, b, c, c, b, d]);
-          } else {
             idx.addAll([a, c, b, c, d, b]);
+          } else {
+            idx.addAll([a, b, c, c, b, d]);
           }
         }
       }
@@ -287,7 +287,7 @@ class ScoopRig {
       final b = a + stride;
       final c = a + 1;
       final d = b + 1;
-      idx.addAll([a, b, c, c, b, d]);
+      idx.addAll([a, c, b, c, d, b]);
     }
 
     if (capStart) {

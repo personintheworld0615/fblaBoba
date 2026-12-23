@@ -126,6 +126,51 @@ enum MilkTea {
     blendTo: 0.90,
     swirl: 0.38,
     style: 2.0,
+  ),
+  strawberry(
+    label: 'Strawberry',
+    subtitle: 'Crushed ruby berry compote & creamy blush milk',
+    milk: [0.92, 0.76, 0.79],
+    mid: [0.80, 0.34, 0.42],
+    syrup: [0.52, 0.075, 0.14],
+    absorb: [14.0, 62.0, 56.0],
+    cloud: 134.0,
+    streaks: 0.92,
+    streakReach: 0.080,
+    blendFrom: 0.20,
+    blendTo: 0.92,
+    swirl: 0.40,
+    style: 3.0,
+  ),
+  matcha(
+    label: 'Matcha',
+    subtitle: 'Ceremonial Uji matcha layered over velvety oat milk',
+    milk: [0.22, 0.48, 0.11],
+    mid: [0.50, 0.66, 0.28],
+    syrup: [0.90, 0.85, 0.74],
+    absorb: [54.0, 24.0, 74.0],
+    cloud: 142.0,
+    streaks: 0.85,
+    streakReach: 0.070,
+    blendFrom: 0.16,
+    blendTo: 0.78,
+    swirl: 0.42,
+    style: 4.0,
+  ),
+  milkTea(
+    label: 'Milk Tea',
+    subtitle: 'Roasted Assam black tea & silky honey cream',
+    milk: [0.82, 0.60, 0.34],
+    mid: [0.64, 0.38, 0.16],
+    syrup: [0.38, 0.18, 0.06],
+    absorb: [20.0, 42.0, 82.0],
+    cloud: 134.0,
+    streaks: 0.55,
+    streakReach: 0.065,
+    blendFrom: 0.08,
+    blendTo: 0.94,
+    swirl: 0.34,
+    style: 5.0,
   );
 
   const MilkTea({
@@ -254,17 +299,23 @@ class Straw {
     return depth;
   }
 
-  List<double> uniforms() {
+  List<double> uniforms({double yaw = 0.0}) {
     final tip = _depth - lift * _travel;
     final end = tip - _length;
+    final c = math.cos(yaw);
+    final s = math.sin(yaw);
+    final bx = _rimX + _ax * tip;
+    final bz = _rimZ + _az * tip;
+    final tx = _rimX + _ax * end;
+    final tz = _rimZ + _az * end;
     return [
-      _rimX + _ax * tip,
+      bx * c - bz * s,
       _ay * tip,
-      _rimZ + _az * tip,
+      bx * s + bz * c,
       radius,
-      _rimX + _ax * end,
+      tx * c - tz * s,
       _ay * end,
-      _rimZ + _az * end,
+      tx * s + tz * c,
       lift < 1 ? 1 : 0,
     ];
   }
@@ -279,6 +330,7 @@ class GlassCupPainter extends CustomPainter {
     required this.drink,
     required this.straw,
     required this.pixelRatio,
+    this.cupYaw = 0.0,
     this.idleSwirl = 0.0,
     this.idleSlosh = 0.0,
     this.idleRipples = const [],
@@ -295,6 +347,7 @@ class GlassCupPainter extends CustomPainter {
   final MilkTea drink;
   final Straw straw;
   final double pixelRatio;
+  final double cupYaw;
   final double idleSwirl;
   final double idleSlosh;
   final List<Ripple> idleRipples;
@@ -361,7 +414,7 @@ class GlassCupPainter extends CustomPainter {
     final teaSurface = sim != null
         ? sim.teaTop
         : CupGeom.teaTopForFill(teaFill) + idleSlosh * 0.0035;
-    final totalSwirl = (sim?.swirlAngle ?? 0.0) + idleSwirl;
+    final totalSwirl = cupYaw + (sim?.swirlAngle ?? 0.0) + idleSwirl;
 
     put([plate.left, plate.top, plate.width, plate.height]);
     put([
@@ -393,7 +446,7 @@ class GlassCupPainter extends CustomPainter {
     put([...drink.mid, drink.style]);
     put([...drink.absorb, drink.cloud]);
     put([drink.blendFrom, drink.blendTo, drink.swirl, totalSwirl]);
-    put(straw.uniforms());
+    put(straw.uniforms(yaw: cupYaw));
     put(
       sim != null
           ? sim.scoop.uniforms()
@@ -415,22 +468,30 @@ class GlassCupPainter extends CustomPainter {
     }
 
     final useScoop = sim?.plan.useScoop ?? true;
+    final cosY = math.cos(cupYaw);
+    final sinY = math.sin(cupYaw);
     for (var i = 0; i < _maxPearls; i++) {
       if (i >= count) {
         put(const [0, 0, 0, 0]);
         continue;
       }
       final pearl = pearls[i];
-      // Scoop pearls are already physical full-sized spheres inside the ladle;
-      // legacy non-scoop pours grow in smoothly above the rim.
       final grown = useScoop
           ? 1.0
           : ((pearl.y - CupGeom.spawnY) / 0.006 + 0.15).clamp(0.0, 1.0);
       final microns = (pearl.radius * grown * 1e6).floorToDouble();
+      // Rotate in-cup pearls with the 3D cup spin; keep pearls riding inside the
+      // scoop locked to the world-space ladle!
+      final px = pearl.inScoop
+          ? pearl.x
+          : (pearl.x * cosY - pearl.z * sinY);
+      final pz = pearl.inScoop
+          ? pearl.z
+          : (pearl.x * sinY + pearl.z * cosY);
       put([
-        pearl.x,
+        px,
         pearl.y,
-        pearl.z,
+        pz,
         microns + pearl.squash.clamp(0.7, 1.2) / 2.0,
       ]);
     }

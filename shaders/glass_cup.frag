@@ -419,8 +419,9 @@ float windowGlow(vec3 d) {
   return panes + far * 0.45;
 }
 
-// Rich caramelized tiger-stripes / taro smears / condensed-milk ribbons on the
-// inside of the glass wall. Returns vec2(haloAmount, darkCoreAmount).
+// Rich caramelized tiger-stripes / taro smears / condensed-milk / strawberry
+// compote / matcha cascades on the inside of the glass wall.
+// Returns vec2(haloAmount, darkCoreAmount).
 vec2 wallStreaks(vec3 p) {
   float depth = p.y - uTea.x;
   float span = max(uCup.z - uTea.x, 0.02);
@@ -429,13 +430,11 @@ vec2 wallStreaks(vec3 p) {
 
   float seed = uTea.y;
   float style = uMid.w;
-  // Swirl twists the upper streaks gently when the drink is stirred
-  vec2 dir = rot2(normalize(p.xz), uBlend.w * 0.18 * (1.0 - h));
+  // Rotate glass-wall coat with live 3D cup spin (`uBlend.w`)!
+  vec2 dir = rot2(normalize(p.xz), uBlend.w);
 
   if (style < 0.5) {
-    // DIRTY BROWN SUGAR: authentic horizontal-diagonal caramelized tiger-stripe
-    // bands + viscous drips wrapping 88% up the inner glass wall, leaving clear
-    // windows between stripes so creamy milk and bottom pearls shine through!
+    // 0: DIRTY BROWN SUGAR — horizontal-diagonal caramelized tiger-stripe bands
     float warp = fbm(vec3(dir * 3.0 + seed * 0.13, h * 3.4 + seed * 0.07)) - 0.5;
     float wave = 0.5 + 0.5 * sin(h * 25.0 + warp * 6.2 + noise(vec3(dir * 4.2, seed * 0.2)) * 3.5);
     float drips = fbm(vec3(dir * 6.4 + warp * 0.85, h * 2.6 + seed * 0.31));
@@ -443,26 +442,47 @@ vec2 wallStreaks(vec3 p) {
 
     float topFade = smoothstep(0.03, 0.22 + 0.20 * noise(vec3(dir * 3.5, seed)), h);
     float tiger = (wave * 0.58 + drips * 0.48) * cols * topFade;
-    // Slight warm caramel concentration toward lower third without painting over pearls
     tiger += smoothstep(0.62, 0.96, h) * drips * 0.28;
 
     float halo = smoothstep(0.30, 0.54, tiger) * uSyrup.w;
     float core = smoothstep(0.54, 0.76, tiger) * uSyrup.w;
     return vec2(clamp(halo, 0.0, 1.0), clamp(core, 0.0, 1.0));
   } else if (style < 1.5) {
-    // THAI MILK TEA: creamy condensed-milk ribbons swirling in the upper third!
+    // 1: THAI MILK TEA — creamy condensed-milk ribbons swirling in the upper third
     float warp = fbm(vec3(dir * 3.4, h * 4.2 + seed * 0.09)) - 0.5;
     float cloud = fbm(vec3(dir * 4.8 + warp * 1.15, h * 3.6 + seed * 0.17));
     float topEnv = 1.0 - smoothstep(0.05, 0.44, h + warp * 0.20);
     float ribbon = smoothstep(0.36, 0.66, cloud) * topEnv * uSyrup.w;
     return vec2(ribbon, ribbon * 0.5);
-  } else {
-    // TARO MILK: velvety mashed taro-puree clouds smeared along the lower 65%
+  } else if (style < 2.5) {
+    // 2: TARO MILK — velvety mashed taro-puree clouds smeared along lower 65%
     float warp = fbm(vec3(dir * 2.8, h * 3.2 + seed * 0.15)) - 0.5;
     float smear = fbm(vec3(dir * 4.4 + warp * 0.9, h * 3.8 + seed * 0.23));
     float lowEnv = smoothstep(0.14, 0.58, h + warp * 0.22);
     float v = smoothstep(0.34, 0.62, smear) * lowEnv * uSyrup.w;
     return vec2(v, v * 0.72);
+  } else if (style < 3.5) {
+    // 3: STRAWBERRY MILK — crushed ruby strawberry compote smears along lower 60%
+    float warp = fbm(vec3(dir * 3.2, h * 3.8 + seed * 0.11)) - 0.5;
+    float berry = fbm(vec3(dir * 5.4 + warp * 1.0, h * 4.6 + seed * 0.29));
+    float chunks = noise(vec3(dir * 13.0, h * 11.0 + seed));
+    float lowEnv = smoothstep(0.24, 0.72, h + warp * 0.20);
+    float v = smoothstep(0.32, 0.62, berry + chunks * 0.18) * lowEnv * uSyrup.w;
+    return vec2(v, v * smoothstep(0.42, 0.76, chunks + 0.25));
+  } else if (style < 4.5) {
+    // 4: MATCHA LATTE — wispy ceremonial green matcha cascades drifting down into oat milk
+    float warp = fbm(vec3(dir * 3.0, h * 3.5 + seed * 0.17)) - 0.5;
+    float wisp = fbm(vec3(dir * 4.6 + warp * 1.2, h * 3.0 + seed * 0.13));
+    float midBand = (1.0 - smoothstep(0.34, 0.74, h + warp * 0.22)) * smoothstep(0.06, 0.28, h);
+    float v = smoothstep(0.38, 0.68, wisp) * midBand * uSyrup.w;
+    return vec2(v, v * 0.65);
+  } else {
+    // 5: CLASSIC MILK TEA — subtle roasted honey-caramel wisps along lower glass
+    float warp = fbm(vec3(dir * 2.6, h * 3.0 + seed * 0.21)) - 0.5;
+    float wisp = fbm(vec3(dir * 4.0 + warp * 0.8, h * 3.4 + seed * 0.07));
+    float lowEnv = smoothstep(0.38, 0.88, h + warp * 0.18);
+    float v = smoothstep(0.42, 0.70, wisp) * lowEnv * uSyrup.w;
+    return vec2(v, v * 0.45);
   }
 }
 
@@ -500,6 +520,9 @@ vec3 sampleTeaAlbedo(vec3 p) {
     if (uMid.w > 0.5 && uMid.w < 1.5) {
       // Thai tea: wall ribbons are sweet ivory condensed milk!
       c = mix(c, vec3(0.95, 0.85, 0.69), ws.x * 0.78);
+    } else if (uMid.w > 3.5 && uMid.w < 4.5) {
+      // Matcha latte: wall wisps are rich ceremonial green matcha!
+      c = mix(c, uMilk.rgb * 0.92, ws.x * 0.72);
     } else {
       c = mix(c, uMid.rgb * 0.95, ws.x * 0.62);
       c = mix(c, uSyrup.rgb * 0.85, ws.y * 0.72);
@@ -632,7 +655,8 @@ vec3 shadeStraw(vec3 p, vec3 n, vec3 rd, float inside) {
 }
 
 float beads(vec3 p, inout vec3 n, float cell, float chance) {
-  float angle = atan(p.x, p.z);
+  vec2 rp = rot2(p.xz, uBlend.w);
+  float angle = atan(rp.x, rp.y);
   vec2 q = vec2(angle * 0.041, p.y) / cell;
   vec2 id = floor(q);
   float keep = hash1(vec3(id, cell * 9000.0));
@@ -889,6 +913,11 @@ vec4 trace(vec3 ro, vec3 rd) {
             float op = ws.x * 0.54 * frontWeight;
             light += pass * milkCoat * op;
             pass *= 1.0 - op * 0.85;
+          } else if (uMid.w > 3.5 && uMid.w < 4.5) {
+            vec3 matchaCoat = uMilk.rgb * (0.78 * sunSide);
+            float op = ws.x * 0.58 * frontWeight;
+            light += pass * matchaCoat * op;
+            pass *= 1.0 - op * 0.82;
           } else {
             vec3 haloCol = uMid.rgb * (0.74 * sunSide);
             vec3 coreCol = uSyrup.rgb * (0.68 * sunSide);

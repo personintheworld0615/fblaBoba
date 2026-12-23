@@ -62,20 +62,22 @@ class LiquidMesh {
       colors[i * 4 + 3] = 0.99;
     }
 
+    // Matches scene3d CylinderGeometry: v = 0.0 is row 0 (top milk surface),
+    // v = 1.0 is row size-1 (bottom syrup/compote).
     texCoords[0] = 0.5;
-    texCoords[1] = 0.99;
+    texCoords[1] = 0.01;
     for (var r = 1; r <= rings; r++) {
       final frac = r / rings;
       for (var s = 0; s < sectors; s++) {
         final idx = 1 + (r - 1) * sectors + s;
         texCoords[idx * 2] = s / sectors;
-        texCoords[idx * 2 + 1] = 0.99 - frac * 0.03;
+        texCoords[idx * 2 + 1] = 0.01 + frac * 0.03;
       }
     }
 
     final sideStart = surface;
     for (var r = 0; r <= sideRings; r++) {
-      final v = 1.0 - r / sideRings;
+      final v = r / sideRings;
       for (var s = 0; s < _sideCols; s++) {
         final idx = sideStart + r * _sideCols + s;
         texCoords[idx * 2] = s / sectors;
@@ -85,11 +87,11 @@ class LiquidMesh {
 
     final bottomStart = surface + side;
     texCoords[bottomStart * 2] = 0.5;
-    texCoords[bottomStart * 2 + 1] = 0.01;
+    texCoords[bottomStart * 2 + 1] = 0.99;
     for (var s = 0; s < sectors; s++) {
       final idx = bottomStart + 1 + s;
       texCoords[idx * 2] = s / sectors;
-      texCoords[idx * 2 + 1] = 0.02;
+      texCoords[idx * 2 + 1] = 0.98;
     }
 
     final tris = <int>[];
@@ -116,7 +118,7 @@ class LiquidMesh {
         final i1 = sideStart + r * _sideCols + s + 1;
         final i2 = sideStart + (r + 1) * _sideCols + s;
         final i3 = sideStart + (r + 1) * _sideCols + s + 1;
-        tris.addAll([i0, i2, i1, i1, i2, i3]);
+        tris.addAll([i0, i1, i2, i1, i3, i2]);
       }
     }
 
@@ -125,7 +127,7 @@ class LiquidMesh {
     for (var s = 0; s < sectors; s++) {
       final a = bottomStart + 1 + s;
       final b = bottomStart + 1 + (s + 1) % sectors;
-      tris.addAll([bottomCenter, b, a]);
+      tris.addAll([bottomCenter, a, b]);
     }
 
     indices = tris;
@@ -288,8 +290,8 @@ class LiquidMesh {
         0.0,
         1.0,
       );
-      var shade = 0.80 + 0.20 * hFrac;
-      var alpha = 0.97;
+      var shade = 0.84 + 0.16 * hFrac;
+      var alpha = 0.96;
 
       // Only check pearls when below surface
       if (vy < bulk + pr) {
@@ -306,11 +308,12 @@ class LiquidMesh {
 
         if (minD2 < outerHalo2) {
           final d = math.sqrt(minD2);
-          final close = (1.0 - (d - pr * 0.85) / (outerHalo - pr * 0.85))
+          final close = (1.0 - (d - pr * 0.88) / (outerHalo - pr * 0.88))
               .clamp(0.0, 1.0);
           final smooth = close * close * (3.0 - 2.0 * close);
-          shade *= 1.0 - 0.55 * smooth;
-          alpha = 0.97 - 0.88 * (smooth * smooth);
+          // Warm dark subsurface shadow halo + thinned milk right over front pearls
+          shade *= 1.0 - 0.52 * smooth;
+          alpha = 0.96 - 0.72 * (smooth * smooth);
         }
       }
 

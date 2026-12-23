@@ -25,6 +25,7 @@ final _glassDefinition = FmatMaterial.define(
   features: const {
     PhysicallyBasedFeature.transmission,
     PhysicallyBasedFeature.clearcoat,
+    PhysicallyBasedFeature.normalMap,
   },
 );
 
@@ -105,10 +106,10 @@ class _BobaCupPageState extends State<BobaCupPage> {
       final loadedScene = Scene();
       scene = loadedScene;
 
-      // Balanced studio/cafe exposure — crisp natural contrast, zero bloom haze
+      // Crisp cafe daylight exposure so window reflections pop on glass, ice & pearls
       loadedScene.environmentSettings = EnvironmentSettings(
         toneMapping: ToneMappingMode.aces,
-        exposure: 0.48,
+        exposure: 0.60,
         colorGradingEnabled: true,
         saturation: 1.18,
         contrast: 1.08,
@@ -120,80 +121,81 @@ class _BobaCupPageState extends State<BobaCupPage> {
         ambientOcclusionMethod: AmbientOcclusionMethod.groundTruth,
         ambientOcclusionBentNormals: true,
         ambientOcclusionSpecularMode: SpecularAmbientOcclusionMode.bentCone,
-        ambientOcclusionIntensity: 1.0,
+        ambientOcclusionIntensity: 0.90,
         screenSpaceReflectionsEnabled: true,
-        screenSpaceReflectionsIntensity: 0.65,
+        screenSpaceReflectionsIntensity: 0.85,
         vignetteEnabled: true,
         vignetteIntensity: 0.08,
       );
       await loadedScene.loadEnvironment(
         'assets/three_d_room.hdr',
         showSkybox: false,
-        intensity: 0.14,
+        intensity: 0.38,
         maxWidth: 1024,
       );
       loadedScene.directionalLight = DirectionalLight(
         direction: vm.Vector3(-0.74, -0.58, -0.34),
-        intensity: 0.62,
+        intensity: 0.92,
         castsShadow: true,
       );
 
-      // Clear café glass wall (front-face only so back wall doesn't double-veil the drink)
+      // Crystal-clear café glass wall with normal-mapped condensation micro-beads
       final cupMat = PhysicallyBasedMaterial(definition: _glassDefinition)
-        ..setBaseColor(const Color(0xFFEAF5FA).withValues(alpha: 0.08).toRgba())
+        ..setBaseColor(const Color(0xFFDCEBF4).withValues(alpha: 0.11).toRgba())
+        ..normalTexture = DrinkTextures.buildCondensationNormalMap()
+        ..normalScale = 0.65
         ..metallicFactor = 0.0
-        ..roughnessFactor = 0.04
+        ..roughnessFactor = 0.025
         ..transmission = 0.0
-        ..ior = 1.50
+        ..ior = 1.52
         ..thickness = 0.002
-        ..clearcoat = 0.85
-        ..clearcoatRoughness = 0.025
+        ..clearcoat = 1.0
+        ..clearcoatRoughness = 0.015
         ..alphaMode = AlphaMode.blend
         ..doubleSided = false
         ..renderOrder = 10;
 
-      // Crisp polished glass rim & heavy base foot ring so the cup silhouette reads clearly
+      // Crisp polished glass rim & heavy glass base foot
       final rimGlassMat = PhysicallyBasedMaterial(definition: _glassDefinition)
-        ..setBaseColor(const Color(0xFFEAF4FA).withValues(alpha: 0.36).toRgba())
+        ..setBaseColor(const Color(0xFFE6F2FA).withValues(alpha: 0.34).toRgba())
         ..metallicFactor = 0.0
-        ..roughnessFactor = 0.035
+        ..roughnessFactor = 0.02
         ..ior = 1.52
-        ..clearcoat = 0.90
-        ..clearcoatRoughness = 0.02
+        ..clearcoat = 1.0
+        ..clearcoatRoughness = 0.015
         ..alphaMode = AlphaMode.blend
         ..renderOrder = 11;
 
       strawMat = PhysicallyBasedMaterial(definition: _glassDefinition)
         ..setBaseColor(drink.straw.toRgba())
         ..metallicFactor = 0.0
-        ..roughnessFactor = 0.25
-        ..clearcoat = 0.55
-        ..clearcoatRoughness = 0.12;
+        ..roughnessFactor = 0.22
+        ..clearcoat = 0.72
+        ..clearcoatRoughness = 0.08;
 
-      // Linear-calibrated marbled/tiger-stripe texture + per-vertex pearl windows!
-      // Clearcoat = 0 so the liquid doesn't add a white specular veil over the pearls;
-      // the glass cup wall provides the wet glossy reflection!
+      // Creamy, velvety marbled milk tea with subtle wet surface sheen
       liquidMat = PhysicallyBasedMaterial(definition: _glassDefinition)
         ..baseColorTexture = _textureFor(drink)
         ..setBaseColor(const Color(0xFFFFFFFF).toRgba())
         ..vertexColorWeight = 1.0
         ..metallicFactor = 0.0
-        ..roughnessFactor = 0.58
+        ..roughnessFactor = 0.24
         ..transmission = 0.0
         ..ior = 1.34
-        ..thickness = 0.04
-        ..clearcoat = 0.0
+        ..thickness = 0.032
+        ..clearcoat = 0.35
+        ..clearcoatRoughness = 0.06
         ..alphaMode = AlphaMode.blend
         ..doubleSided = false
         ..renderOrder = 2;
 
-      // Deep espresso-mahogany glossy syrup-coated tapioca pearls
+      // Glossy espresso-mahogany tapioca pearls
       final pearlMat = PhysicallyBasedMaterial(definition: _glassDefinition)
-        ..setBaseColor(const Color(0xFF140703).toRgba())
+        ..setBaseColor(const Color(0xFF240F07).toRgba())
         ..metallicFactor = 0.0
-        ..roughnessFactor = 0.08
+        ..roughnessFactor = 0.07
         ..clearcoat = 1.0
-        ..clearcoatRoughness = 0.03;
+        ..clearcoatRoughness = 0.025;
 
       // Brushed stainless steel + warm satin walnut wood for our perforated 3D scoop!
       final steelMat = PhysicallyBasedMaterial(definition: _glassDefinition)
@@ -221,6 +223,9 @@ class _BobaCupPageState extends State<BobaCupPage> {
 
       final straw = await loadScene('assets/models/boba_straw.glb');
       _paintAll(straw, strawMat!);
+      // Lean the straw diagonally from back-right rim toward front-left
+      straw.position = vm.Vector3(0.011, -0.008, -0.008);
+      straw.rotation = vm.Quaternion.euler(0.0, 0.08, -0.18);
       strawNode = straw;
       root.add(straw);
 
@@ -239,16 +244,16 @@ class _BobaCupPageState extends State<BobaCupPage> {
       }
       root.add(Node()..addComponent(InstancedMeshComponent(pearls!)));
 
-      // Sculpted translucent rounded ice cubes floating right at the milk-tea surface
+      // Wet crystal-clear ice cubes mostly submerged in the drink
       final iceMat = PhysicallyBasedMaterial(definition: _glassDefinition)
-        ..setBaseColor(const Color(0xFFEAF6FF).withValues(alpha: 0.48).toRgba())
+        ..setBaseColor(const Color(0xFFE6F6FF).withValues(alpha: 0.32).toRgba())
         ..metallicFactor = 0.0
-        ..roughnessFactor = 0.04
-        ..transmission = 0.65
+        ..roughnessFactor = 0.025
+        ..transmission = 0.0
         ..ior = 1.31
         ..thickness = 0.016
         ..clearcoat = 1.0
-        ..clearcoatRoughness = 0.03
+        ..clearcoatRoughness = 0.015
         ..alphaMode = AlphaMode.blend
         ..renderOrder = 6;
       final iceNode = await loadScene('assets/models/boba_ice.glb');
@@ -261,37 +266,6 @@ class _BobaCupPageState extends State<BobaCupPage> {
         ice!.addInstance(_iceMatrix(i, CupSpace.fillHeight, 0));
       }
       root.add(Node()..addComponent(InstancedMeshComponent(ice!)));
-
-      // Subtle cold condensation droplets below the drink line
-      final dropletMat = PhysicallyBasedMaterial(definition: _glassDefinition)
-        ..setBaseColor(const Color(0xFFFFFFFF).withValues(alpha: 0.28).toRgba())
-        ..metallicFactor = 0.0
-        ..roughnessFactor = 0.02
-        ..ior = 1.33
-        ..clearcoat = 1.0
-        ..clearcoatRoughness = 0.02
-        ..alphaMode = AlphaMode.blend
-        ..renderOrder = 12;
-      final droplets = InstancedMesh(
-        geometry: SphereGeometry(radius: 1.0, segments: 8, rings: 6),
-        material: dropletMat,
-      );
-      final dropRng = math.Random(42);
-      for (var i = 0; i < 84; i++) {
-        final y = CupSpace.floorY + 0.010 + dropRng.nextDouble() * 0.102;
-        final ang = dropRng.nextDouble() * math.pi * 2;
-        final r = CupSpace.innerRadiusAt(y) + 0.0028;
-        final s = 0.00050 + dropRng.nextDouble() * 0.00080;
-        final stretch = 1.0 + dropRng.nextDouble() * 0.40;
-        droplets.addInstance(
-          vm.Matrix4.compose(
-            vm.Vector3(math.cos(ang) * r, y, math.sin(ang) * r),
-            vm.Quaternion.axisAngle(vm.Vector3(0, 1, 0), -ang),
-            vm.Vector3(s * 0.55, s * stretch, s),
-          ),
-        );
-      }
-      root.add(Node()..addComponent(InstancedMeshComponent(droplets)));
 
       // Perforated steel & walnut 3D boba ladle pivoted at its pouring lip!
       final scoop = ScoopRig.build(
@@ -338,12 +312,13 @@ class _BobaCupPageState extends State<BobaCupPage> {
 
   static vm.Matrix4 _iceMatrix(int i, double surfaceY, double clock) {
     final (x, z, rx, ry, rz, phase) = _iceSpecs[i];
-    final bob = math.sin(clock * 2.2 + phase) * 0.0012;
+    final bob = math.sin(clock * 2.2 + phase) * 0.0010;
     final tilt = math.cos(clock * 1.8 + phase) * 0.035;
+    // Submerge ~75% of the ice cube below surfaceY like real floating ice
     return vm.Matrix4.compose(
-      vm.Vector3(x, surfaceY - 0.0038 + bob, z),
+      vm.Vector3(x, surfaceY - 0.0068 + bob, z),
       vm.Quaternion.euler(ry + clock * 0.04, rx + tilt, rz - tilt),
-      vm.Vector3.all(0.98),
+      vm.Vector3.all(0.92),
     );
   }
 
@@ -405,9 +380,9 @@ class _BobaCupPageState extends State<BobaCupPage> {
       if (_strawLift > 0 && straw != null) {
         _strawLift = math.max(0.0, _strawLift - dt * 2.2);
         straw.position = vm.Vector3(
-          0,
-          Curves.easeOutCubic.transform(_strawLift) * 0.22,
-          0,
+          0.011,
+          -0.008 + Curves.easeOutCubic.transform(_strawLift) * 0.22,
+          -0.008,
         );
       }
       return;
@@ -422,9 +397,9 @@ class _BobaCupPageState extends State<BobaCupPage> {
     }
     if (straw != null) {
       straw.position = vm.Vector3(
-        0,
-        Curves.easeInOutCubic.transform(_strawLift) * 0.22,
-        0,
+        0.011,
+        -0.008 + Curves.easeInOutCubic.transform(_strawLift) * 0.22,
+        -0.008,
       );
     }
 

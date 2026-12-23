@@ -60,7 +60,9 @@ class _Boba2dPageState extends State<Boba2dPage>
   PearlSim? sim;
   int _poured = 0;
 
-  // Idle swirl state when user swipes the cup before scooping pearls.
+  // Live 3D cup spin & fluid swirl inertia
+  double _cupYaw = 0;
+  double _cupYawVel = 0;
   double _idleSwirl = 0;
   double _idleSwirlOmega = 0;
   double _idleSlosh = 0;
@@ -125,6 +127,11 @@ class _Boba2dPageState extends State<Boba2dPage>
         .clamp(0.0, 1 / 24);
     _lastElapsed = elapsed;
 
+    // Smoothly integrate 3D cup spin velocity with gentle damping
+    _cupYaw += _cupYawVel * dt;
+    _cupYawVel *= math.exp(-3.2 * dt);
+    if (_cupYawVel.abs() < 0.005) _cupYawVel = 0;
+
     final sim = this.sim;
     if (sim != null) {
       sim.teaFill = _teaFill;
@@ -137,12 +144,14 @@ class _Boba2dPageState extends State<Boba2dPage>
       final poured = sim.pouredCount;
       if (poured != _poured) setState(() => _poured = poured);
 
-      final swirling = sim.swirlOmega.abs() > 0.02 || sim.ripples.isNotEmpty;
-      if (_sinceAllPoured > _restAfter && !swirling) {
+      final moving = _cupYawVel.abs() > 0.01 ||
+          sim.swirlOmega.abs() > 0.02 ||
+          sim.ripples.isNotEmpty;
+      if (_sinceAllPoured > _restAfter && !moving) {
         _ticker.stop();
       }
     } else {
-      // Step idle swirl & ripples when swiping an empty cup.
+      // Step idle swirl & ripples when spinning/swiping an empty cup.
       _idleSloshV += (-18.0 * _idleSlosh - 4.2 * _idleSloshV) * dt;
       _idleSlosh = (_idleSlosh + _idleSloshV * dt).clamp(-1.0, 1.0);
       _idleSwirlOmega *= math.exp(-1.85 * dt);
@@ -151,7 +160,8 @@ class _Boba2dPageState extends State<Boba2dPage>
         r.age += dt;
       }
       _idleRipples.removeWhere((r) => r.age > 0.78);
-      if (_idleSwirlOmega.abs() < 0.01 &&
+      if (_cupYawVel.abs() < 0.01 &&
+          _idleSwirlOmega.abs() < 0.01 &&
           _idleSlosh.abs() < 0.005 &&
           _idleRipples.isEmpty) {
         _idleSwirlOmega = 0;
@@ -190,7 +200,10 @@ class _Boba2dPageState extends State<Boba2dPage>
 
   void _onCupSwipe(DragUpdateDetails details) {
     final delta = details.primaryDelta ?? 0.0;
-    if (delta.abs() < 0.4) return;
+    if (delta.abs() < 0.3) return;
+    // Spin the 3D cup directly with finger drag + impart inertial fluid swirl
+    _cupYaw += delta * 0.012;
+    _cupYawVel = (delta * 0.14).clamp(-7.0, 7.0);
     final impulse = (delta * 0.055).clamp(-2.8, 2.8);
     if (sim != null) {
       sim!.addSwirl(impulse);
@@ -222,13 +235,13 @@ class _Boba2dPageState extends State<Boba2dPage>
   String get _status {
     if (_loadError != null) return 'The cup could not load. Restart the app.';
     final total = sim?.pearls.length;
-    if (total == null) return 'Swipe cup to swirl • Tap Scoop to add boba';
+    if (total == null) return 'Drag cup to spin in 3D • Tap Scoop to add boba';
     if (_isScooping) {
       return _poured == 0
           ? 'Scooping fresh warm pearls…'
           : 'Scooping $_poured of $total pearls';
     }
-    return '$total glossy pearls • Swipe cup to swirl';
+    return '$total glossy pearls • Drag cup to spin & swirl';
   }
 
   @override
@@ -266,6 +279,7 @@ class _Boba2dPageState extends State<Boba2dPage>
                               straw: _straw,
                               pixelRatio:
                                   MediaQuery.devicePixelRatioOf(context),
+                              cupYaw: _cupYaw,
                               idleSwirl: _idleSwirl,
                               idleSlosh: _idleSlosh,
                               idleRipples: _idleRipples,
@@ -472,29 +486,33 @@ class _DrinkRow extends StatelessWidget {
   final MilkTea selected;
   final ValueChanged<MilkTea> onChanged;
 
-  // Two-tone layered swatches (top milk cream + rich base tea/syrup)
+  // Two-tone layered swatches (top phase + rich base tea/compote)
   static const _swatches = {
     MilkTea.brownSugar: [Color(0xFFF6ECDC), Color(0xFF6B2D0E)],
     MilkTea.thai: [Color(0xFFF8E5C8), Color(0xFFD95B16)],
     MilkTea.taro: [Color(0xFFEDE3F6), Color(0xFF7B57A8)],
+    MilkTea.strawberry: [Color(0xFFFBE2E6), Color(0xFFC8344B)],
+    MilkTea.matcha: [Color(0xFF5D8F35), Color(0xFFF4ECDD)],
+    MilkTea.milkTea: [Color(0xFFE3B986), Color(0xFF8B5628)],
   };
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        for (var i = 0; i < MilkTea.values.length; i++) ...[
-          if (i > 0) const SizedBox(width: 6),
-          Expanded(
-            child: _DrinkPill(
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          for (var i = 0; i < MilkTea.values.length; i++) ...[
+            if (i > 0) const SizedBox(width: 6),
+            _DrinkPill(
               drink: MilkTea.values[i],
               colors: _swatches[MilkTea.values[i]]!,
               isSelected: MilkTea.values[i] == selected,
               onTap: () => onChanged(MilkTea.values[i]),
             ),
-          ),
+          ],
         ],
-      ],
+      ),
     );
   }
 }
@@ -524,8 +542,8 @@ class _DrinkPill extends StatelessWidget {
           borderRadius: BorderRadius.circular(16),
           onTap: onTap,
           child: Container(
-            height: 40,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
+            height: 38,
+            padding: const EdgeInsets.symmetric(horizontal: 11),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(16),
               border: Border.all(
@@ -533,7 +551,7 @@ class _DrinkPill extends StatelessWidget {
               ),
             ),
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
               children: [
                 Container(
                   width: 15,
@@ -553,17 +571,13 @@ class _DrinkPill extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    drink.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: isSelected ? _cream : _ink,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.15,
-                    ),
+                Text(
+                  drink.label,
+                  style: TextStyle(
+                    color: isSelected ? _cream : _ink,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.15,
                   ),
                 ),
               ],

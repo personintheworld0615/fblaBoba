@@ -22,8 +22,9 @@ class DrinkTextures {
   static Texture2D build(String drinkId, {int seed = 17}) {
     final pixels = Uint8List(size * size * 4);
     for (var py = 0; py < size; py++) {
-      final v = 1.0 - py / (size - 1);
-      final h = 1.0 - v; // 0 at top surface, 1 at bottom floor
+      // Row 0 is v = 0.0 (top surface of liquid, h = 0.0);
+      // Row size-1 is v = 1.0 (bottom cup floor, h = 1.0).
+      final h = py / (size - 1);
       for (var px = 0; px < size; px++) {
         final u = px / size;
         final ang = u * math.pi * 2.0;
@@ -43,6 +44,56 @@ class DrinkTextures {
       size,
       size,
       content: TextureContent.color,
+    );
+  }
+
+  /// Generates a subtle 256x256 tangent-space normal map for cold condensation
+  /// micro-beads on the lower 75% of the glass cup (no floating white dots!).
+  static Texture2D buildCondensationNormalMap() {
+    final pixels = Uint8List(size * size * 4);
+    final rng = math.Random(77);
+    final beads = <(double, double, double)>[];
+    for (var i = 0; i < 160; i++) {
+      beads.add((
+        rng.nextDouble(),
+        0.22 + rng.nextDouble() * 0.74,
+        0.008 + rng.nextDouble() * 0.013,
+      ));
+    }
+
+    for (var py = 0; py < size; py++) {
+      final v = py / (size - 1);
+      for (var px = 0; px < size; px++) {
+        final u = px / size;
+        var nx = 0.0;
+        var ny = 0.0;
+        for (final (bu, bv, br) in beads) {
+          var du = u - bu;
+          if (du > 0.5) du -= 1.0;
+          if (du < -0.5) du += 1.0;
+          final dv = (v - bv) * 0.85;
+          final d2 = du * du + dv * dv;
+          if (d2 < br * br) {
+            final d = math.sqrt(d2) / br;
+            final strength = (1.0 - d * d) * 0.55;
+            nx += (du / br) * strength;
+            ny += (dv / br) * strength;
+          }
+        }
+        final inv = 1.0 / math.sqrt(nx * nx + ny * ny + 1.0);
+        final off = (py * size + px) * 4;
+        pixels[off] = ((nx * inv * 0.5 + 0.5).clamp(0.0, 1.0) * 255).round();
+        pixels[off + 1] =
+            ((ny * inv * 0.5 + 0.5).clamp(0.0, 1.0) * 255).round();
+        pixels[off + 2] = ((inv * 0.5 + 0.5).clamp(0.0, 1.0) * 255).round();
+        pixels[off + 3] = 255;
+      }
+    }
+    return Texture2D.fromPixels(
+      pixels,
+      size,
+      size,
+      content: TextureContent.data,
     );
   }
 
@@ -68,26 +119,27 @@ class DrinkTextures {
 
     switch (id) {
       case 'brown-sugar':
-        // Warm ivory whole milk + bold dark caramelized tiger stripes!
-        const milk = (0.91, 0.86, 0.77);
-        const caramel = (0.64, 0.34, 0.12);
-        const molasses = (0.24, 0.09, 0.03);
+        // Warm velvety ivory milk on top + rich golden-amber & caramelized
+        // dark-molasses tiger stripes surging up from the bottom!
+        const milk = (0.95, 0.90, 0.81);
+        const caramel = (0.72, 0.40, 0.14);
+        const molasses = (0.30, 0.12, 0.035);
 
         final wave =
-            0.5 + 0.5 * math.sin(h * 25.0 + warp * 6.8 + fine * 3.0);
-        final cols = _smoothstep(0.26, 0.66, swirl);
-        final topFade = _smoothstep(0.05, 0.24 + 0.18 * fine, h);
+            0.5 + 0.5 * math.sin(h * 22.0 + warp * 6.2 + fine * 2.6);
+        final cols = _smoothstep(0.28, 0.68, swirl);
+        final topFade = _smoothstep(0.10, 0.34 + 0.18 * fine, h);
         final tiger =
-            (wave * 0.56 + swirl * 0.48) * cols * topFade +
-            _smoothstep(0.58, 0.96, h) * swirl * 0.44;
+            (wave * 0.54 + swirl * 0.46) * cols * topFade +
+            _smoothstep(0.68, 0.98, h) * swirl * 0.38;
 
-        final halo = _smoothstep(0.26, 0.50, tiger);
-        final core = _smoothstep(0.50, 0.74, tiger);
+        final halo = _smoothstep(0.28, 0.52, tiger);
+        final core = _smoothstep(0.54, 0.78, tiger);
 
-        final grad = _smoothstep(0.36, 0.96, h + warp * 0.22);
-        var c = _mix3(milk, caramel, grad * 0.82);
-        c = _mix3(c, caramel, halo * 0.78);
-        c = _mix3(c, molasses, core * 0.90);
+        final grad = _smoothstep(0.45, 0.98, h + warp * 0.20);
+        var c = _mix3(milk, caramel, grad * 0.72);
+        c = _mix3(c, caramel, halo * 0.74);
+        c = _mix3(c, molasses, core * 0.82);
         return c;
 
       case 'thai':
