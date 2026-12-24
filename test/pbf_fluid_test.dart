@@ -1,7 +1,9 @@
 import 'dart:math' as math;
 
+import 'package:fbla/cup/geom.dart';
 import 'package:fbla/fluid/cup_space.dart';
 import 'package:fbla/fluid/pbf_fluid.dart';
+import 'package:fbla/hybrid/physics_cup.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -156,5 +158,32 @@ void main() {
     // Lychee and coconut jellies stay noticeably higher (more buoyant / fluttery)
     expect(lycheeY, greaterThan(bobaY + 0.008));
     expect(coconutY, greaterThan(bobaY + 0.005));
+  });
+
+  test('water level rises physically when toppings and ice displace tea', () {
+    final cup = PhysicsCup()..startSimulation();
+    cup.fillLevel = 1.0;
+    cup.drinkPoured = true;
+    for (var i = 0; i < 20; i++) {
+      cup.step(1 / 60);
+    }
+    final baseSurface = cup.fluid.liquidSurfaceY;
+
+    cup.goToToppings();
+    cup.scoopToFill(0.85);
+    for (var i = 0; i < 160; i++) {
+      cup.step(1 / 60);
+    }
+    final afterToppingsSurface = cup.fluid.liquidSurfaceY;
+    expect(afterToppingsSurface, greaterThan(baseSurface + 0.010));
+
+    cup.goToIce();
+    cup.setIceLevel(IceLevel.extra);
+    for (var i = 0; i < 45; i++) {
+      cup.step(1 / 60);
+    }
+    final afterIceSurface = cup.fluid.liquidSurfaceY;
+    expect(afterIceSurface, greaterThan(afterToppingsSurface + 0.008));
+    expect(afterIceSurface, lessThan(CupSpace.lidY));
   });
 }

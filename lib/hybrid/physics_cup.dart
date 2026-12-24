@@ -11,6 +11,7 @@ class PhysicsCup {
   PhysicsCup() {
     fluid.viscosity = drinks.first.viscosity;
     _splashed = List<bool>.filled(fluid.pearlCount, true);
+    _updateLiquidLevel(0, snap: true);
   }
 
   final fluid = PbfFluid();
@@ -48,6 +49,10 @@ class PhysicsCup {
   double _streamSplash = 0.0;
   double _streamRippleAccum = 0.0;
   double _hoverClock = 0.0;
+  double _swirlAngle = 0.0;
+  double _smoothDisplacedY = 0.0;
+  double _sloshY = 0.0;
+  double _sloshVy = 0.0;
   bool _pourFromPreview = false;
   bool _scoopFromPreview = false;
 
@@ -98,6 +103,9 @@ class PhysicsCup {
     _streamTailU = 0.0;
     _streamSplash = 0.0;
     clearToppings();
+    fluid.swirlRate = 0.0;
+    _swirlAngle = 0.0;
+    _updateLiquidLevel(0, snap: true);
     _syncToolPreviews();
   }
 
@@ -199,6 +207,10 @@ class PhysicsCup {
     iceLevel = level;
     if (level.cubes > 0) {
       iceDropProgress = added ? 0.0 : 0.45;
+      if (added && fillLevel > 0.05) {
+        _sloshVy -= 0.028 * math.min(level.cubes, 4);
+        fluid.swirlRate = (fluid.swirlRate + 0.32).clamp(-3.2, 3.2);
+      }
       final teaDrawY = _currentTeaDrawY();
       final rng = math.Random(stripeSeed + level.cubes * 31);
       for (var k = 0; k < math.min(level.cubes, 3); k++) {
@@ -264,6 +276,7 @@ class PhysicsCup {
     if (dx.abs() < 0.3) return;
     yawRate = (dx * 0.065).clamp(-5.5, 5.5);
     fluid.yawRate = yawRate;
+    fluid.swirlRate = (fluid.swirlRate + dx * 0.022).clamp(-3.4, 3.4);
   }
 
   void startPour() {
@@ -307,18 +320,38 @@ class PhysicsCup {
     cupYaw += yawRate * step;
 
     _syncToolPreviews();
-    fluid.liquidSurfaceY = fillLevel <= 0.001
-        ? CupSpace.floorY
-        : CupSpace.floorY + (CupGeom.floorY - _currentTeaDrawY());
     _stepDrinkPour(step);
-    _stepScoop(step);
-    fluid.step(step);
-    _ageRipples(step);
-    _noteSplashes();
+    if (_streamSplash > 0.1) {
+      fluid.swirlRate = (fluid.swirlRate + _streamSplash * 0.68 * step).clamp(
+        -3.2,
+        3.2,
+      );
+      _sloshVy += math.sin(_hoverClock * 19.0) * _streamSplash * 0.045 * step;
+    }
 
     if (iceDropProgress < 1.0) {
       iceDropProgress = math.min(1.0, iceDropProgress + step * 2.4);
     }
+
+    _updateLiquidLevel(step);
+    _stepScoop(step);
+    fluid.step(step);
+
+    if (fluid.pendingSloshImpulse > 0) {
+      _sloshVy = (_sloshVy - fluid.pendingSloshImpulse * 0.24).clamp(
+        -0.14,
+        0.14,
+      );
+      fluid.pendingSloshImpulse = 0.0;
+    }
+    _updateLiquidLevel(step);
+
+    fluid.swirlRate *= math.exp(-(0.45 + fluid.viscosity * 0.85) * step);
+    if (fluid.swirlRate.abs() < 0.003) fluid.swirlRate = 0.0;
+    _swirlAngle += fluid.swirlRate * step;
+
+    _ageRipples(step);
+    _noteSplashes();
 
     final keepStrawUp =
         stage == CraftStage.drink ||
@@ -369,7 +402,7 @@ class PhysicsCup {
       scoopUniforms: _scoopUniforms(),
       scoopVisible: scooping || scoopPreview,
       teaTop: _currentTeaDrawY(),
-      swirlAngle: 0,
+      swirlAngle: _swirlAngle,
       stripeSeed: stripeSeed,
       ripples: ripples,
       pourerUniforms: _pourerUniforms(),
@@ -377,10 +410,65 @@ class PhysicsCup {
     );
   }
 
+  /// Updates the physical tea surface height using Archimedes volume
+  /// displacement from submerged toppings and floating ice cubes, plus a
+  /// damped meniscus slosh oscillator.
+  void _updateLiquidLevel(double dt, {bool snap = false}) {
+    if (fillLevel <= 0.001) {
+      _smoothDisplacedY = 0.0;
+      _sloshY = 0.0;
+      _sloshVy = 0.0;
+      fluid.liquidSurfaceY = CupSpace.floorY;
+      return;
+    }
+
+    // Base poured drink fills to ~70% cup height (0.101m), leaving natural
+    // headroom so toppings and ice visibly raise the water line as they enter!
+    const baseFullY = 0.101;
+    final clampedFill = fillLevel.clamp(0.0, 1.0);
+    final baseY =
+        CupSpace.floorY + (baseFullY - CupSpace.floorY) * clampedFill;
+
+    final probeY = fluid.liquidSurfaceY > baseY ? fluid.liquidSurfaceY : baseY;
+    final subVol = fluid.submergedToppingVolume(probeY);
+    final surfR = CupSpace.innerRadiusAt(
+      (baseY + 0.010).clamp(CupSpace.floorY, CupSpace.rimY),
+    );
+    final surfArea = math.pi * surfR * surfR;
+
+    final toppingRise = ((subVol * 1.48) / surfArea) * clampedFill;
+    final iceSub = _easeOut(iceDropProgress.clamp(0.0, 1.0));
+    final iceRise = iceLevel.cubes * 0.0022 * iceSub * clampedFill;
+    final targetDisplaced = toppingRise + iceRise;
+
+    if (snap || dt <= 0) {
+      _smoothDisplacedY = targetDisplaced;
+      if (snap) {
+        _sloshY = 0.0;
+        _sloshVy = 0.0;
+      }
+    } else {
+      final blend = 1.0 - math.exp(-16.0 * dt);
+      _smoothDisplacedY += (targetDisplaced - _smoothDisplacedY) * blend;
+
+      const kSpring = 110.0;
+      const cDamp = 9.2;
+      final acc = -kSpring * _sloshY - cDamp * _sloshVy;
+      _sloshVy += acc * dt;
+      _sloshY = (_sloshY + _sloshVy * dt).clamp(-0.0035, 0.0035);
+    }
+
+    fluid.liquidSurfaceY = (baseY + _smoothDisplacedY + _sloshY).clamp(
+      CupSpace.floorY + 0.006,
+      CupSpace.lidY - 0.007,
+    );
+  }
+
   double _currentTeaDrawY() {
-    final fullTop = toDrawY(_teaHeight()).clamp(0.020, CupGeom.floorY - 0.012);
     if (fillLevel <= 0.001) return CupGeom.floorY + 0.004;
-    return CupGeom.floorY - (CupGeom.floorY - fullTop) * fillLevel.clamp(0.0, 1.0);
+    return toDrawY(
+      fluid.liquidSurfaceY,
+    ).clamp(0.012, CupGeom.floorY - 0.008);
   }
 
   void _stepDrinkPour(double dt) {
@@ -522,17 +610,6 @@ class PhysicsCup {
     ];
   }
 
-  double _teaHeight() {
-    final ys = [for (var i = 0; i < fluid.particleCount; i++) fluid.py[i]]
-      ..sort();
-    return math
-        .max(
-          CupSpace.fillHeight,
-          ys[(ys.length * 0.9).floor()] + CupSpace.particleRadius,
-        )
-        .clamp(CupSpace.floorY + 0.02, CupSpace.lidY - 0.006);
-  }
-
   void _stepScoop(double dt) {
     if (!scooping) return;
     pourTime += dt;
@@ -631,7 +708,8 @@ class PhysicsCup {
   }
 
   void _noteSplashes() {
-    final tea = _teaHeight();
+    final tea = fluid.liquidSurfaceY;
+    if (tea <= CupSpace.floorY + 0.004) return;
     for (var i = 0; i < fluid.pearlCount; i++) {
       if (!fluid.pearlActive(i) || fluid.pearlInScoop[i] == 1) continue;
       final inTea = fluid.pearlY[i] <= tea + fluid.pearlR[i] * 0.4;

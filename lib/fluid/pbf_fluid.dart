@@ -38,6 +38,10 @@ class PbfFluid {
   late Float32List pearlYawVel, pearlTiltVel;
   late Float32List pearlSquash, pearlSquashVel;
   late Float32List pearlPhase;
+  static const int traceLength = 8;
+  late Float32List pearlTraceX, pearlTraceY, pearlTraceZ;
+  late Int32List pearlTraceHead, pearlTraceCount;
+  late Float32List _pearlAx, _pearlAy, _pearlAz;
   late math.Random _pourRng;
   int pourCount = 0;
   int activeKind = 0;
@@ -46,6 +50,8 @@ class PbfFluid {
 
   double viscosity = 0.18;
   double yawRate = 0.24;
+  double swirlRate = 0.18;
+  double pendingSloshImpulse = 0.0;
   double liquidSurfaceY = CupSpace.fillHeight;
   double _accum = 0;
 
@@ -110,6 +116,14 @@ class PbfFluid {
     pearlSquash = Float32List(pearlCount);
     pearlSquashVel = Float32List(pearlCount);
     pearlPhase = Float32List(pearlCount);
+    pearlTraceX = Float32List(pearlCount * traceLength);
+    pearlTraceY = Float32List(pearlCount * traceLength);
+    pearlTraceZ = Float32List(pearlCount * traceLength);
+    pearlTraceHead = Int32List(pearlCount);
+    pearlTraceCount = Int32List(pearlCount);
+    _pearlAx = Float32List(pearlCount);
+    _pearlAy = Float32List(pearlCount);
+    _pearlAz = Float32List(pearlCount);
     _pourRng = math.Random(1);
   }
 
@@ -293,11 +307,16 @@ class PbfFluid {
       }
     }
 
-    // Shuffle the drop order so pearls do not always leave from the same side.
+    // Sort front-to-back along +Z (and top-to-bottom) so pearls closest to the
+    // pouring rim spill first and back pearls never pass through front ones.
     final live = [
       for (var i = 0; i < pearlCount; i++)
         if (pearlLive[i] == 1) i,
-    ]..shuffle(rng);
+    ]..sort((a, b) {
+        final scoreA = lz[a] + ly[a] * 0.4;
+        final scoreB = lz[b] + ly[b] * 0.4;
+        return scoreB.compareTo(scoreA);
+      });
 
     for (var rank = 0; rank < live.length; rank++) {
       final idx = live[rank];
@@ -305,13 +324,15 @@ class PbfFluid {
       pearlLocalY[idx] = ly[idx];
       pearlLocalZ[idx] = lz[idx];
       final frac = live.length > 1 ? rank / (live.length - 1) : 0.0;
-      // Sticky pearls cling longer, then fall later in the tilt.
+      // Front pearls spill early; back pearls roll forward after them.
       pearlSlipAngle[idx] =
-          0.56 + frac * 0.50 + pearlStick[idx] * 0.12 + rng.nextDouble() * 0.04;
+          0.54 + frac * 0.56 + pearlStick[idx] * 0.10 + rng.nextDouble() * 0.025;
       pearlInScoop[idx] = 1;
       _pearlSplashed[idx] = 0;
       pearlDelay[idx] = 0;
       pearlVx[idx] = pearlVy[idx] = pearlVz[idx] = 0;
+      pearlTraceHead[idx] = 0;
+      pearlTraceCount[idx] = 0;
     }
     _pearlPourElapsed = double.infinity;
   }
@@ -380,16 +401,17 @@ class PbfFluid {
         pearlY[i] = wy;
         pearlZ[i] = wx * sy + wz * cy;
 
-        final tangVx = scoopAngularVel * (-sp * rz);
-        final tangVy = scoopAngularVel * (cp * rz);
-        final tangVz = scoopAngularVel * (sp * rx - cp * ry);
+        // Right-handed omega x r where omega = (cp, sp, 0) * scoopAngularVel
+        final tangVx = scoopAngularVel * (sp * rz);
+        final tangVy = scoopAngularVel * (-cp * rz);
+        final tangVz = scoopAngularVel * (cp * ry - sp * rx);
         final rollSpeed = 0.06 + 0.06 * _pourRng.nextDouble();
         final worldVx =
-            tangVx + sx * rollSpeed + (_pourRng.nextDouble() - 0.5) * 0.04;
+            tangVx + sx * rollSpeed + (_pourRng.nextDouble() - 0.5) * 0.035;
         final worldVy =
-            tangVy + syAxis * rollSpeed - 0.025 * _pourRng.nextDouble();
+            tangVy + syAxis * rollSpeed - 0.03 * _pourRng.nextDouble();
         final worldVz =
-            tangVz + sz * rollSpeed * 0.5 + (_pourRng.nextDouble() - 0.5) * 0.03;
+            tangVz + sz * rollSpeed * 0.5 + (_pourRng.nextDouble() - 0.5) * 0.025;
 
         pearlVx[i] = worldVx * cy - worldVz * sy;
         pearlVy[i] = worldVy;
@@ -420,9 +442,10 @@ class PbfFluid {
   }
 
   void _holdFill() {
+    if (liquidSurfaceY <= CupSpace.floorY + 0.008) return;
     final ys = [for (var i = 0; i < particleCount; i++) py[i]]..sort();
     final surface = ys[(ys.length * 0.9).floor()];
-    final target = CupSpace.fillHeight * 0.97;
+    final target = liquidSurfaceY * 0.97;
     if (surface >= target) return;
     final lift = ((target - surface) * 0.12).clamp(0.0, 0.0024);
     for (var i = 0; i < particleCount; i++) {
@@ -494,15 +517,158 @@ class PbfFluid {
     Float32List velY,
     Float32List velZ,
   ) {
-    final omega = yawRate;
-    velX[i] += (omega * omega * x + 2 * omega * velZ[i]) * dt;
-    velZ[i] += (omega * omega * z - 2 * omega * velX[i]) * dt;
+    final omega = yawRate + swirlRate * 0.35;
+    velX[i] += (omega * omega * x + 2 * omega * velZ[i] - swirlRate * z * 0.45) * dt;
+    velZ[i] += (omega * omega * z - 2 * omega * velX[i] + swirlRate * x * 0.45) * dt;
     velY[i] -= CupSpace.gravity * dt;
   }
 
-  /// Traces each active boba pearl's ballistic trajectory forward over a short
-  /// horizon and replans velocities when a future collision (kinematic
-  /// interception) with the cup wall/rim or another pearl is predicted.
+  static const double _wallSlope =
+      (CupSpace.topInnerRadius - CupSpace.bottomInnerRadius) / CupSpace.rimY;
+  static final double _invWallNormLen =
+      1.0 / math.sqrt(1.0 + _wallSlope * _wallSlope);
+
+  void _recordPearlTrace(int i) {
+    final head = pearlTraceHead[i];
+    final slot = i * traceLength + head;
+    pearlTraceX[slot] = pearlX[i];
+    pearlTraceY[slot] = pearlY[i];
+    pearlTraceZ[slot] = pearlZ[i];
+    pearlTraceHead[i] = (head + 1) % traceLength;
+    if (pearlTraceCount[i] < traceLength) pearlTraceCount[i]++;
+  }
+
+  /// Returns the recent (x, y, z) position trace for pearl [i], oldest first.
+  List<(double, double, double)> pearlTrace(int i) {
+    final count = pearlTraceCount[i];
+    final out = <(double, double, double)>[];
+    final start = (pearlTraceHead[i] - count + traceLength) % traceLength;
+    for (var k = 0; k < count; k++) {
+      final slot = i * traceLength + ((start + k) % traceLength);
+      out.add((pearlTraceX[slot], pearlTraceY[slot], pearlTraceZ[slot]));
+    }
+    return out;
+  }
+
+  double _pearlSubmergedFrac(int i) {
+    if (liquidSurfaceY <= CupSpace.floorY + 0.004) return 0.0;
+    final r = pearlR[i];
+    final h = ((liquidSurfaceY + r - pearlY[i]) / (2.0 * r)).clamp(0.0, 1.0);
+    return h * h * (3.0 - 2.0 * h);
+  }
+
+  /// Exact Archimedes displaced volume (m^3) of all active toppings currently
+  /// submerged below [surfaceY], used to raise the liquid level in real time.
+  double submergedToppingVolume(double surfaceY) {
+    if (surfaceY <= CupSpace.floorY + 0.004) return 0.0;
+    var vol = 0.0;
+    const fourThirdsPi = (4.0 / 3.0) * math.pi;
+    for (var i = 0; i < pearlCount; i++) {
+      if (!pearlActive(i) || pearlInScoop[i] == 1) continue;
+      final r = pearlR[i];
+      final h = ((surfaceY + r - pearlY[i]) / (2.0 * r)).clamp(0.0, 1.0);
+      if (h <= 0.0) continue;
+      final sub = h * h * (3.0 - 2.0 * h);
+      vol += fourThirdsPi * r * r * r * sub;
+    }
+    return vol;
+  }
+
+  double _pearlDensityRatio(int kind) {
+    // Fluid density / pearl density (Archimedes buoyancy ratio)
+    return switch (kind) {
+      3 => 0.915, // lychee jelly: near-neutral buoyancy, hovers gently near top
+      4 => 0.870, // coconut jelly
+      2 => 0.785, // agar boba
+      _ => 0.720, // tapioca & mango boba
+    };
+  }
+
+  double _pearlMass(int i) {
+    final r = pearlR[i];
+    final relDensity = 1.0 / _pearlDensityRatio(pearlKind[i]);
+    return r * r * r * relDensity;
+  }
+
+  /// Computes net acceleration (gravity + air resistance + aerodynamic flutter
+  /// + Archimedes buoyancy + cup normal force) for pearl [i] so trajectory
+  /// prediction and integration share the exact same force model.
+  void _computePearlForces(int i) {
+    final kind = pearlKind[i];
+    final isJelly = kind == 3 || kind == 4;
+    final sub = _pearlSubmergedFrac(i);
+    final airFrac = 1.0 - sub;
+    final buoyRatio = _pearlDensityRatio(kind);
+    final stickBuoy = (kind == 0) ? pearlStick[i] * 0.08 : 0.0;
+
+    // 1. Gravity + Archimedes buoyancy
+    var ax = 0.0;
+    var ay = -CupSpace.gravity * (1.0 - sub * (buoyRatio + stickBuoy));
+    var az = 0.0;
+
+    // 2. Falling phase: aerodynamic drag + sinusoidal horizontal sway/flutter
+    if (airFrac > 0.02) {
+      final vxI = pearlVx[i], vyI = pearlVy[i], vzI = pearlVz[i];
+      final spd = math.sqrt(vxI * vxI + vyI * vyI + vzI * vzI);
+      final cAir = (isJelly ? 1.85 : 0.65) + (isJelly ? 4.8 : 1.8) * spd;
+      ax -= cAir * airFrac * vxI;
+      ay -= cAir * airFrac * vyI * (isJelly ? 0.82 : 0.40);
+      az -= cAir * airFrac * vzI;
+
+      final fallSpd = (-vyI).clamp(0.0, 1.35);
+      if (fallSpd > 0.03) {
+        final swayAmp = (isJelly ? 1.65 : 0.42) * fallSpd * airFrac;
+        final freq1 = isJelly ? 7.4 : 5.8;
+        final freq2 = isJelly ? 5.3 : 4.3;
+        final sway1 = math.sin(_clock * freq1 + pearlPhase[i]) * swayAmp;
+        final sway2 =
+            math.cos(_clock * freq2 + pearlPhase[i] * 1.7) * swayAmp * 0.65;
+        final cyaw = math.cos(pearlYaw[i]);
+        final syaw = math.sin(pearlYaw[i]);
+        ax += cyaw * sway1 - syaw * sway2;
+        az += syaw * sway1 + cyaw * sway2;
+      }
+    }
+
+    // 3. Centrifugal + Coriolis forces when cup is spinning (if submerged)
+    if (sub > 0.05) {
+      final omega = yawRate;
+      ax += (omega * omega * pearlX[i] + 2.0 * omega * pearlVz[i]) * sub;
+      az += (omega * omega * pearlZ[i] - 2.0 * omega * pearlVx[i]) * sub;
+    }
+
+    // 4. Cup floor normal force (cancels downward acceleration when resting)
+    final r = isJelly ? pearlR[i] * 0.88 : pearlR[i];
+    if (pearlY[i] <= CupSpace.floorY + r + 0.0004 && ay < 0) {
+      ay = 0.0;
+    }
+
+    // 4. Tapered cup wall normal force:
+    // Inward unit normal of cone R(y) = R0 + k*y is (-x/rad, k, -z/rad) / sqrt(1+k^2)
+    if (pearlY[i] <= CupSpace.rimY + r * 0.5) {
+      final maxR = CupSpace.innerRadiusAt(pearlY[i]) - r;
+      final rad = math.sqrt(pearlX[i] * pearlX[i] + pearlZ[i] * pearlZ[i]);
+      if (rad >= maxR - 0.0004 && rad > 1e-8) {
+        final nx = -(pearlX[i] / rad) * _invWallNormLen;
+        final ny = _wallSlope * _invWallNormLen;
+        final nz = -(pearlZ[i] / rad) * _invWallNormLen;
+        final an = ax * nx + ay * ny + az * nz;
+        if (an < 0) {
+          ax -= an * nx;
+          ay -= an * ny;
+          az -= an * nz;
+        }
+      }
+    }
+
+    _pearlAx[i] = ax;
+    _pearlAy[i] = ay;
+    _pearlAz[i] = az;
+  }
+
+  /// Traces each active boba pearl's position + force-predicted trajectory
+  /// p(t) = p0 + v0*t + 0.5*a*t^2 and resolves predicted collisions with the
+  /// cup wall/rim and other pearls using conservation of linear momentum.
   void _planPearlTrajectories() {
     const horizon = 0.075;
     const steps = 4;
@@ -510,86 +676,103 @@ class PbfFluid {
 
     for (var i = 0; i < pearlCount; i++) {
       if (!pearlActive(i) || pearlInScoop[i] == 1) continue;
+      _recordPearlTrace(i);
+      _computePearlForces(i);
+    }
+
+    for (var i = 0; i < pearlCount; i++) {
+      if (!pearlActive(i) || pearlInScoop[i] == 1) continue;
       final speed2 =
           pearlVx[i] * pearlVx[i] +
           pearlVy[i] * pearlVy[i] +
           pearlVz[i] * pearlVz[i];
-      if (speed2 < 0.0016 && pearlY[i] <= liquidSurfaceY) continue;
+      if (speed2 < 0.0012 && pearlY[i] <= liquidSurfaceY) continue;
 
-      final gI = pearlY[i] > liquidSurfaceY
-          ? CupSpace.gravity
-          : CupSpace.gravity * 0.25;
+      final axI = _pearlAx[i], ayI = _pearlAy[i], azI = _pearlAz[i];
 
-      // 1. Predict interception with the cup rim / inner wall and steer inward.
+      // 1. Predict interception with the tapered cup wall / rim & resolve with momentum.
       for (var k = 1; k <= steps; k++) {
         final t = k * dtPred;
-        final pxI = pearlX[i] + pearlVx[i] * t;
-        final pyI = pearlY[i] + pearlVy[i] * t - 0.5 * gI * t * t;
-        final pzI = pearlZ[i] + pearlVz[i] * t;
+        final pxI = pearlX[i] + pearlVx[i] * t + 0.5 * axI * t * t;
+        final pyI = pearlY[i] + pearlVy[i] * t + 0.5 * ayI * t * t;
+        final pzI = pearlZ[i] + pearlVz[i] * t + 0.5 * azI * t * t;
 
         if (pyI <= CupSpace.rimY + pearlR[i] && pyI >= CupSpace.floorY) {
           final maxR = CupSpace.innerRadiusAt(pyI) - pearlR[i];
           final rad = math.sqrt(pxI * pxI + pzI * pzI);
           if (rad > maxR && rad > 1e-6) {
-            final nx = pxI / rad;
-            final nz = pzI / rad;
-            final vn = pearlVx[i] * nx + pearlVz[i] * nz;
-            if (vn > 0) {
+            final nx = -(pxI / rad) * _invWallNormLen;
+            final ny = _wallSlope * _invWallNormLen;
+            final nz = -(pzI / rad) * _invWallNormLen;
+            final vxPred = pearlVx[i] + axI * t;
+            final vyPred = pearlVy[i] + ayI * t;
+            final vzPred = pearlVz[i] + azI * t;
+            final vn = vxPred * nx + vyPred * ny + vzPred * nz;
+            if (vn < 0) {
+              const eWall = 0.22;
               final urgency = 1.0 - (t / (horizon + 0.015));
-              final steer = (1.15 * vn) * urgency;
-              pearlVx[i] -= steer * nx;
-              pearlVz[i] -= steer * nz;
+              final jImp = -(1.0 + eWall) * vn * urgency;
+              pearlVx[i] += jImp * nx;
+              pearlVy[i] += jImp * ny;
+              pearlVz[i] += jImp * nz;
             }
             break;
           }
         }
       }
 
-      // 2. Kinematic interception with other active pearls' predicted paths.
+      // 2. Continuous swept-sphere kinematic interception + momentum response.
+      final mI = _pearlMass(i);
       for (var j = i + 1; j < pearlCount; j++) {
         if (!pearlActive(j) || pearlInScoop[j] == 1) continue;
-        final gJ = pearlY[j] > liquidSurfaceY
-            ? CupSpace.gravity
-            : CupSpace.gravity * 0.25;
-        final minDist = (pearlR[i] + pearlR[j]) * 1.06;
+        final axJ = _pearlAx[j], ayJ = _pearlAy[j], azJ = _pearlAz[j];
+        final minDist = (pearlR[i] + pearlR[j]) * 1.03;
+        final mJ = _pearlMass(j);
+        final invMassSum = (1.0 / mI) + (1.0 / mJ);
 
-        for (var k = 1; k <= steps; k++) {
-          final t = k * dtPred;
-          final pxI = pearlX[i] + pearlVx[i] * t;
-          final pyI = pearlY[i] + pearlVy[i] * t - 0.5 * gI * t * t;
-          final pzI = pearlZ[i] + pearlVz[i] * t;
+        // Analytical closest-approach time t* over [0, horizon]
+        final dpX = pearlX[j] - pearlX[i];
+        final dpY = pearlY[j] - pearlY[i];
+        final dpZ = pearlZ[j] - pearlZ[i];
+        final dvX = pearlVx[j] - pearlVx[i];
+        final dvY = pearlVy[j] - pearlVy[i];
+        final dvZ = pearlVz[j] - pearlVz[i];
+        final dv2 = dvX * dvX + dvY * dvY + dvZ * dvZ;
+        if (dv2 < 1e-8) continue;
 
-          final pxJ = pearlX[j] + pearlVx[j] * t;
-          final pyJ = pearlY[j] + pearlVy[j] * t - 0.5 * gJ * t * t;
-          final pzJ = pearlZ[j] + pearlVz[j] * t;
+        final tStar = (-(dpX * dvX + dpY * dvY + dpZ * dvZ) / dv2).clamp(
+          0.0,
+          horizon,
+        );
+        final dx = dpX + dvX * tStar + 0.5 * (axJ - axI) * tStar * tStar;
+        final dy = dpY + dvY * tStar + 0.5 * (ayJ - ayI) * tStar * tStar;
+        final dz = dpZ + dvZ * tStar + 0.5 * (azJ - azI) * tStar * tStar;
+        final d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 >= minDist * minDist || d2 < 1e-10) continue;
 
-          final dx = pxJ - pxI;
-          final dy = pyJ - pyI;
-          final dz = pzJ - pzI;
-          final d2 = dx * dx + dy * dy + dz * dz;
-          if (d2 >= minDist * minDist || d2 < 1e-10) continue;
+        final d = math.sqrt(d2);
+        final nx = dx / d;
+        final ny = dy / d;
+        final nz = dz / d;
+        final rvx = dvX + (axJ - axI) * tStar;
+        final rvy = dvY + (ayJ - ayI) * tStar;
+        final rvz = dvZ + (azJ - azI) * tStar;
+        final vn = rvx * nx + rvy * ny + rvz * nz;
+        if (vn >= 0) continue;
 
-          final d = math.sqrt(d2);
-          final nx = dx / d;
-          final ny = dy / d;
-          final nz = dz / d;
-          final rvx = pearlVx[j] - pearlVx[i];
-          final rvy = pearlVy[j] - pearlVy[i];
-          final rvz = pearlVz[j] - pearlVz[i];
-          final vn = rvx * nx + rvy * ny + rvz * nz;
-          if (vn >= 0) continue;
-
-          // Replan both trajectories along the predicted collision normal.
-          final urgency = (1.0 - t / (horizon + 0.02)).clamp(0.15, 1.0);
-          final imp = -0.45 * vn * urgency;
-          pearlVx[i] -= imp * nx;
-          pearlVy[i] -= imp * ny;
-          pearlVz[i] -= imp * nz;
-          pearlVx[j] += imp * nx;
-          pearlVy[j] += imp * ny;
-          pearlVz[j] += imp * nz;
-          break;
-        }
+        // Full momentum impulse if collision occurs within this substep;
+        // smooth predictive deflection if further ahead in the horizon.
+        const ePearl = 0.25;
+        final urgency = tStar <= 0.012
+            ? 1.0
+            : (1.0 - tStar / (horizon + 0.02)).clamp(0.20, 1.0);
+        final jImp = (-(1.0 + ePearl) * vn / invMassSum) * urgency;
+        pearlVx[i] -= (jImp / mI) * nx;
+        pearlVy[i] -= (jImp / mI) * ny;
+        pearlVz[i] -= (jImp / mI) * nz;
+        pearlVx[j] += (jImp / mJ) * nx;
+        pearlVy[j] += (jImp / mJ) * ny;
+        pearlVz[j] += (jImp / mJ) * nz;
       }
     }
   }
@@ -618,84 +801,66 @@ class PbfFluid {
         pearlSquash[i] += (1.0 - pearlSquash[i]) * math.min(1.0, 9.5 * dt);
       }
 
-      final inLiquid =
-          liquidSurfaceY > CupSpace.floorY + 0.004 &&
-          pearlY[i] <= liquidSurfaceY + pearlR[i] * 0.5;
+      final sub = _pearlSubmergedFrac(i);
+      final inLiquid = sub > 0.02;
+
+      // Apply the exact force acceleration computed for this pearl (gravity +
+      // Archimedes buoyancy + centrifugal/Coriolis + cup normal force).
+      pearlVx[i] += _pearlAx[i] * dt;
+      pearlVy[i] += _pearlAy[i] * dt;
+      pearlVz[i] += _pearlAz[i] * dt;
+
       if (!inLiquid) {
-        pearlVy[i] -= CupSpace.gravity * dt;
+        // Aerodynamic flutter & 3D rotation during free-fall
         if (isJelly) {
+          pearlTiltVel[i] +=
+              math.cos(_clock * 6.8 + pearlPhase[i]) * 4.2 * dt;
           pearlYaw[i] += pearlYawVel[i] * dt;
-          pearlTilt[i] += pearlTiltVel[i] * dt;
+          pearlTilt[i] = (pearlTilt[i] + pearlTiltVel[i] * dt).clamp(-1.2, 1.2);
+        } else {
+          pearlYaw[i] += pearlYawVel[i] * 0.5 * dt;
+          pearlTilt[i] += pearlTiltVel[i] * 0.5 * dt;
         }
       } else {
-        // Splash the tea when a piece enters, exciting jelly wobble!
-        if (_pearlSplashed[i] == 0 && pearlVy[i] < -0.08) {
+        // Surface impact: crisp vertical velocity dampening, splash slosh,
+        // elastic squash wobble, and vortex swirl excitation!
+        if (_pearlSplashed[i] == 0 && pearlVy[i] < -0.06) {
           _pearlSplashed[i] = 1;
-          _splashFluid(pearlX[i], pearlY[i], pearlZ[i], pearlVy[i]);
+          final impactVy = pearlVy[i];
+          _splashFluid(pearlX[i], pearlY[i], pearlZ[i], impactVy);
+          pendingSloshImpulse += (-impactVy) * pearlR[i] * 22.0;
+          swirlRate = (swirlRate +
+                  (pearlX[i] * pearlVz[i] - pearlZ[i] * pearlVx[i]) * 18.0 +
+                  ((-impactVy) * 0.045 * (i.isEven ? 1.0 : -1.0)))
+              .clamp(-3.2, 3.2);
           if (isJelly) {
-            pearlVy[i] *= isLychee ? 0.28 : 0.34;
-            pearlVx[i] *= 0.55;
-            pearlVz[i] *= 0.55;
-            pearlSquashVel[i] -= isLychee ? 2.8 : 2.2;
-            pearlTiltVel[i] *= 0.55;
+            pearlVy[i] *= isLychee ? 0.14 : 0.20;
+            pearlVx[i] *= 0.52;
+            pearlVz[i] *= 0.52;
+            pearlSquashVel[i] -= isLychee ? 3.1 : 2.5;
+            pearlTiltVel[i] *= 0.50;
           } else {
-            pearlVy[i] *= 0.40;
-            pearlVx[i] *= 0.62;
-            pearlVz[i] *= 0.62;
-            pearlSquash[i] = 0.88;
+            pearlVy[i] *= isAgar ? 0.30 : 0.34;
+            pearlVx[i] *= 0.58;
+            pearlVz[i] *= 0.58;
+            pearlSquash[i] = 0.84;
           }
         }
-        final omega = yawRate;
-        pearlVx[i] += (omega * omega * pearlX[i] + 2 * omega * pearlVz[i]) * dt;
-        pearlVz[i] += (omega * omega * pearlZ[i] - 2 * omega * pearlVx[i]) * dt;
-
-        // Custom buoyancy & sink rate per topping:
-        // Lychee & coconut jellies are much closer to neutral buoyancy than boba!
-        final sinkFrac = isLychee
-            ? 0.105
-            : (isCoconut
-                  ? 0.145
-                  : (isAgar ? 0.22 : (0.28 - pearlStick[i] * 0.12)));
-        pearlVy[i] -= CupSpace.gravity * sinkFrac * dt;
 
         // Anisotropic flat-plate flutter & tumble for sinking jellies!
-        if (isJelly && pearlVy[i] < -0.012 && pearlY[i] > CupSpace.floorY + pearlR[i] * 1.5) {
+        if (isJelly &&
+            pearlVy[i] < -0.010 &&
+            pearlY[i] > CupSpace.floorY + pearlR[i] * 1.5) {
           final flutter =
               math.sin(_clock * (isLychee ? 5.2 : 4.4) + pearlPhase[i]) *
               (-pearlVy[i]) *
-              (isLychee ? 1.8 : 1.2);
+              (isLychee ? 2.1 : 1.4);
           pearlVx[i] += math.cos(pearlYaw[i]) * flutter * dt;
           pearlVz[i] += math.sin(pearlYaw[i]) * flutter * dt;
-          pearlTiltVel[i] += math.cos(_clock * 4.6 + pearlPhase[i]) * 2.4 * dt;
+          pearlTiltVel[i] += math.cos(_clock * 4.6 + pearlPhase[i]) * 2.6 * dt;
         }
 
-        final spd = math.sqrt(
-          pearlVx[i] * pearlVx[i] +
-              pearlVy[i] * pearlVy[i] +
-              pearlVz[i] * pearlVz[i],
-        );
-        final baseDrag = isLychee ? 7.8 : (isCoconut ? 6.8 : 6.2);
-        final quadDrag = isJelly ? 22.0 : 15.0;
-        final damp = math.exp(-(baseDrag + quadDrag * spd + pearlStick[i] * 5.5) * dt);
-        pearlVx[i] *= damp;
-        pearlVy[i] *= damp;
-        pearlVz[i] *= damp;
-
-        // Jellies tumble in the liquid and gently level out near the floor
-        if (isJelly) {
-          final rotDamp = math.exp(-3.4 * dt);
-          pearlYawVel[i] *= rotDamp;
-          pearlTiltVel[i] *= rotDamp;
-          if (pearlY[i] < CupSpace.floorY + pearlR[i] * 1.6) {
-            // Flat-face resting torque toward horizontal
-            pearlTiltVel[i] -= pearlTilt[i] * 14.0 * dt;
-            pearlTiltVel[i] *= math.exp(-5.0 * dt);
-          }
-          pearlYaw[i] += (pearlYawVel[i] + omega * 0.35) * dt;
-          pearlTilt[i] = (pearlTilt[i] + pearlTiltVel[i] * dt).clamp(-1.1, 1.1);
-        }
-
-        // Couple to nearby PBF fluid current (lighter jellies swirl up easily!)
+        // Sample nearby PBF fluid velocity + swirling vortex & gentle radial drift
         var sx = 0.0, sy = 0.0, sz = 0.0, w = 0.0;
         for (var n = 0; n < particleCount; n++) {
           final ddx = pearlX[i] - px[n];
@@ -709,12 +874,79 @@ class PbfFluid {
           sz += vz[n] * weight;
           w += weight;
         }
-        if (w > 0) {
-          final coupleXZ = isLychee ? 0.34 : (isCoconut ? 0.28 : 0.14);
-          final coupleY = isJelly ? 0.18 : 0.08;
-          pearlVx[i] += ((sx / w) - pearlVx[i]) * coupleXZ;
-          pearlVy[i] += ((sy / w) - pearlVy[i]) * coupleY;
-          pearlVz[i] += ((sz / w) - pearlVz[i]) * coupleXZ;
+
+        final radXZ = math.sqrt(
+          pearlX[i] * pearlX[i] + pearlZ[i] * pearlZ[i],
+        );
+        final heightFrac =
+            ((pearlY[i] - CupSpace.floorY) /
+                    math.max(0.02, liquidSurfaceY - CupSpace.floorY))
+                .clamp(0.0, 1.0);
+        // Tangential vortex current + gentle radial secondary drift
+        final swirlOmega = swirlRate * (0.45 + 0.55 * heightFrac);
+        var currentVx = -pearlZ[i] * swirlOmega;
+        var currentVz = pearlX[i] * swirlOmega;
+        if (radXZ > 1e-5) {
+          final rx = pearlX[i] / radXZ;
+          final rz = pearlZ[i] / radXZ;
+          final radialBreath =
+              math.sin(_clock * 2.1 + pearlPhase[i]) *
+              (isJelly ? 0.016 : 0.007) *
+              heightFrac;
+          // Subtle inward Ekman drift near floor when swirling, gentle spread higher up
+          final ekman = (heightFrac < 0.28 ? -0.010 : 0.005) * swirlRate.abs();
+          final radialDrift = radialBreath + ekman;
+          currentVx += rx * radialDrift;
+          currentVz += rz * radialDrift;
+        }
+
+        final fluidVx = (w > 0 ? sx / w : 0.0) + currentVx;
+        final fluidVy = w > 0 ? sy / w : 0.0;
+        final fluidVz = (w > 0 ? sz / w : 0.0) + currentVz;
+        final relVx = pearlVx[i] - fluidVx;
+        final relVy = pearlVy[i] - fluidVy;
+        final relVz = pearlVz[i] - fluidVz;
+        final relSpd = math.sqrt(relVx * relVx + relVy * relVy + relVz * relVz);
+
+        final baseDrag =
+            (isLychee ? 7.2 : (isCoconut ? 6.4 : 5.6)) * (0.75 + viscosity * 1.4);
+        final quadDrag = isJelly ? 20.0 : 14.0;
+        final damp =
+            math.exp(-(baseDrag + quadDrag * relSpd + pearlStick[i] * 5.0) * sub * dt);
+        final dvx = relVx * (1.0 - damp);
+        final dvy = relVy * (1.0 - damp);
+        final dvz = relVz * (1.0 - damp);
+        pearlVx[i] -= dvx;
+        pearlVy[i] -= dvy;
+        pearlVz[i] -= dvz;
+
+        // Newton's 3rd law: transfer opposite drag momentum back into nearby fluid
+        if (w > 0 && relSpd > 0.02) {
+          final react = 0.08 * sub / math.max(w, 1.0);
+          for (var n = 0; n < particleCount; n++) {
+            final ddx = pearlX[i] - px[n];
+            final ddy = pearlY[i] - py[n];
+            final ddz = pearlZ[i] - pz[n];
+            final d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+            if (d2 > 0.00028) continue;
+            final weight = (1.0 - math.sqrt(d2) / 0.0167) * react;
+            vx[n] += dvx * weight;
+            vy[n] += dvy * weight;
+            vz[n] += dvz * weight;
+          }
+        }
+
+        // Jellies tumble in the liquid and gently level out near the floor
+        if (isJelly) {
+          final rotDamp = math.exp(-3.4 * dt);
+          pearlYawVel[i] *= rotDamp;
+          pearlTiltVel[i] *= rotDamp;
+          if (pearlY[i] < CupSpace.floorY + pearlR[i] * 1.6) {
+            pearlTiltVel[i] -= pearlTilt[i] * 14.0 * dt;
+            pearlTiltVel[i] *= math.exp(-5.0 * dt);
+          }
+          pearlYaw[i] += (pearlYawVel[i] + yawRate * 0.35) * dt;
+          pearlTilt[i] = (pearlTilt[i] + pearlTiltVel[i] * dt).clamp(-1.1, 1.1);
         }
       }
 
@@ -888,19 +1120,39 @@ class PbfFluid {
     pearlY[j] += ny * overlap * jShare;
     pearlZ[j] += nz * overlap * jShare;
 
-    // Velocity exchange so pearls roll smoothly off tops into natural pockets
+    // Momentum-based collision resolution using pearl masses and restitution
     final rvx = pearlVx[j] - pearlVx[i];
     final rvy = pearlVy[j] - pearlVy[i];
     final rvz = pearlVz[j] - pearlVz[i];
     final vn = rvx * nx + rvy * ny + rvz * nz;
     if (vn < 0) {
-      final imp = -0.52 * vn;
-      pearlVx[i] -= imp * nx;
-      pearlVy[i] -= imp * ny;
-      pearlVz[i] -= imp * nz;
-      pearlVx[j] += imp * nx;
-      pearlVy[j] += imp * ny;
-      pearlVz[j] += imp * nz;
+      final mI = _pearlMass(i);
+      final mJ = _pearlMass(j);
+      final invMassSum = (1.0 / mI) + (1.0 / mJ);
+      const e = 0.18;
+      final jImp = -(1.0 + e) * vn / invMassSum;
+      pearlVx[i] -= (jImp / mI) * nx;
+      pearlVy[i] -= (jImp / mI) * ny;
+      pearlVz[i] -= (jImp / mI) * nz;
+      pearlVx[j] += (jImp / mJ) * nx;
+      pearlVy[j] += (jImp / mJ) * ny;
+      pearlVz[j] += (jImp / mJ) * nz;
+
+      // Tangential Coulomb friction so stacked pearls roll naturally
+      final tx = rvx - vn * nx;
+      final ty = rvy - vn * ny;
+      final tz = rvz - vn * nz;
+      final tLen = math.sqrt(tx * tx + ty * ty + tz * tz);
+      if (tLen > 1e-6) {
+        final jt = math.min(tLen * 0.25 / invMassSum, jImp * 0.22);
+        final ux = tx / tLen, uy = ty / tLen, uz = tz / tLen;
+        pearlVx[i] += (jt / mI) * ux;
+        pearlVy[i] += (jt / mI) * uy;
+        pearlVz[i] += (jt / mI) * uz;
+        pearlVx[j] -= (jt / mJ) * ux;
+        pearlVy[j] -= (jt / mJ) * uy;
+        pearlVz[j] -= (jt / mJ) * uz;
+      }
     }
   }
 
